@@ -1,5 +1,6 @@
 import { supabase } from './supabaseClient';
-import { backendRequest } from './backendApi.js';
+import { backendRequest, getFramePhotoApiUrl } from './backendApi.js';
+import { pairedCaptureCount, slotPoseIndex } from './smartFramePreset.js';
 
 export const DEFAULT_FRAME_WIDTH = 1080;
 export const DEFAULT_FRAME_HEIGHT = 1920;
@@ -80,8 +81,11 @@ export function validateFrameConfig(frame = {}) {
 
   normalized.slots.forEach((slot, index) => {
     const label = `Slot ${index + 1}`;
+    if (![slot.x, slot.y, slot.width, slot.height].every(Number.isFinite)) {
+      errors.push(label + ' memiliki koordinat tidak valid.');
+    }
     if (slot.width < 40 || slot.height < 40) {
-      errors.push(`${label} terlalu kecil.`);
+      errors.push(label + ' terlalu kecil.');
     }
     if (slot.x < 0 || slot.y < 0) {
       errors.push(`${label} berada di luar area frame.`);
@@ -138,6 +142,7 @@ export function normalizeFrameConfig(frame = {}) {
     height: Number(slot.height || 0),
     borderRadius: Number(slot.borderRadius || 0),
     rotate: Number(slot.rotate || 0),
+    ...([90, -90].includes(Number(slot.sourceRotate)) ? { sourceRotate: Number(slot.sourceRotate) } : {}),
   })).filter((slot) => slot.width > 0 && slot.height > 0);
 
   const templateType = rawConfig.templateType || frame.templateType || 'strip';
@@ -240,5 +245,73 @@ export async function fetchCustomFrames(options = {}) {
   } catch (err) {
     console.error('Failed to fetch custom frames from Backend API', err);
     return [];
+  }
+}
+
+// Frame Photo is authoritative for the customer print workflow. Unlike the
+// legacy/admin helpers, this preserves dashboard order and surfaces failures.
+export async function fetchPublishedPhotoFrames({ signal } = {}) {
+  const apiBase = getFramePhotoApiUrl();
+  const raw = await backendRequest('/api/frames', null, { apiBase, signal, cache: 'no-store', redirect: 'error' });
+  if (!Array.isArray(raw)) throw new Error('Daftar Frame Photo tidak valid.');
+  const seen = new Set();
+  const published = [];
+  for (const frame of raw) {
+    if (frame?.active !== true || !frame.id || seen.has(frame.id) || typeof frame.imageUrl !== 'string') continue;
+    let geometry;
+    try { geometry = typeof frame.slotJson === 'string' ? JSON.parse(frame.slotJson) : frame.slotJson; }
+    catch { continue; }
+    if (!geometry || typeof geometry !== 'object') continue;
+    const physicalSlots = Array.isArray(geometry) ? geometry : geometry.slots;
+    if (!Array.isArray(physicalSlots) || !physicalSlots.every(slot => slot && typeof slot === 'object' &&
+        ['x', 'y', 'width', 'height'].every(key => Number.isFinite(Number(slot[key] ?? 0))) &&
+        Number(slot.width) > 0 && Number(slot.height) > 0)) continue;
+    const artwork = normalizeDashboardArtwork(frame.imageUrl, apiBase);
+    if (!artwork) continue;
+    const normalized = normalizeFrameConfig({
+      ...(Array.isArray(geometry) ? { slots: geometry } : geometry),
+      frameImage: artwork,
+      url: artwork,
+      templateType: frame.templateType || geometry.templateType,
+      paperSize: frame.paperSize || geometry.paperSize,
+      orientation: frame.orientation || geometry.orientation,
+      photoCount: frame.layoutCount || geometry.photoCount,
+      layoutCount: frame.layoutCount || geometry.layoutCount,
+      printMode: frame.printMode || geometry.printMode,
+      printCopies: frame.printCopies || geometry.printCopies,
+      active: true,
+    });
+    normalized.frameImage = artwork;
+    normalized.active = true;
+    const paired = pairedCaptureCount(normalized.slots.length);
+    // Older templates can have a stale saved pose count. Validate actual
+    // geometry/art first; the paired customer plan will fit the saved groups
+    // into the physical quota without changing the dashboard record.
+    const validation = validateFrameConfig(paired ? {
+      ...normalized, photoCount: Math.max(paired, ...normalized.slots.map((slot, index) => slotPoseIndex(slot, index) + 1)),
+    } : normalized);
+    if (!validation.isUsable) continue;
+    seen.add(frame.id);
+    published.push({ ...normalized, id: 'custom_' + frame.id, name: frame.name || 'Bingkai', url: artwork });
+  }
+  return published;
+}
+
+function normalizeDashboardArtwork(value, apiBase) {
+  const source = value.trim();
+  if (/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(source)) return source;
+  try {
+    const backend = /^https?:\/\//i.test(apiBase) ? new URL(apiBase) : new URL(apiBase, window.location.origin);
+    const artwork = new URL(source, backend.origin);
+    if (!source || !['http:', 'https:'].includes(artwork.protocol) || artwork.username || artwork.password) return '';
+    const internalStorage = /^\/files\/frames\/[a-z0-9_-]+\.(?:png|jpe?g|webp|gif)$/i.test(artwork.pathname);
+    if (internalStorage && /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(artwork.hostname)) {
+      // The kiosk can be served through its HTTPS tunnel while old saved
+      // entries have the booth's historical loopback origin in imageUrl.
+      return new URL(artwork.pathname + artwork.search, backend.origin).href;
+    }
+    return artwork.href;
+  } catch {
+    return '';
   }
 }

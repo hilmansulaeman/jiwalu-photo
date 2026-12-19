@@ -33,11 +33,18 @@ func TestKioskFrontendServesSPAAndAssets(t *testing.T) {
 	}
 
 	handler := NewServer(config.Config{FrontendDistDir: distDir}, nil).Routes()
-	for _, path := range []string{"/", "/admin", "/assets/app.js"} {
+	for _, path := range []string{"/", "/admin", "/assets/app.js", "/health"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected %s to be served, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+		want := "camera=(), microphone=(), geolocation=()"
+		if path == "/" || path == "/admin" {
+			want = "camera=(self), microphone=(), geolocation=()"
+		}
+		if policy := rec.Header().Get("Permissions-Policy"); policy != want {
+			t.Errorf("%s policies = %q, want %q", path, policy, want)
 		}
 	}
 }
@@ -70,7 +77,8 @@ func newTestServer(t *testing.T) http.Handler {
 		Host:             "127.0.0.1",
 		Port:             "8787",
 		PublicBaseURL:    "http://example.test",
-		AllowedOrigins:   []string{"http://localhost:5173"},
+		AllowedOrigins:        []string{"http://localhost:5173"},
+		AllowPaymentSimulation: true,
 		DataDir:          filepath.Join(tmpDir, "data"),
 		StorageDir:       filepath.Join(tmpDir, "storage"),
 		SessionTTLDays:   7,
@@ -155,32 +163,77 @@ func TestHealth(t *testing.T) {
 
 func TestCORSWhitelist(t *testing.T) {
 	handler := newTestServer(t)
-	req := httptest.NewRequest(http.MethodGet, "/health", nil)
-	req.Header.Set("origin", "https://evil.example")
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
-
-	if rec.Header().Get("access-control-allow-origin") != "" {
-		t.Fatal("expected disallowed origin to be omitted")
+	cases := []struct {
+		name   string
+		origin string
+		allow  bool
+	}{
+		{"configured", "http://localhost:5173", true},
+		{"packaged Windows not opted in", "http://tauri.localhost", false},
+		{"packaged Mac and Linux not opted in", "tauri://localhost", false},
+		{"not configured", "http://127.0.0.1:5173", false},
+		{"unrelated site", "https://evil.example", false},
+		{"similar hostname", "http://tauri.localhost.example.test", false},
+		{"unused scheme", "https://tauri.localhost", false},
+		{"opaque origin", "null", false},
+		{"no origin", "", false},
 	}
-
-	req = httptest.NewRequest(http.MethodGet, "/health", nil)
-	req.Header.Set("origin", "http://localhost:5173")
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Header().Get("access-control-allow-origin") != "http://localhost:5173" {
-		t.Fatal("expected allowed origin header")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, method := range []string{http.MethodGet, http.MethodOptions} {
+				req := httptest.NewRequest(method, "/health", nil)
+				req.Header.Set("origin", tc.origin)
+				if method == http.MethodOptions {
+					req.Header.Set("access-control-request-private-network", "true")
+				}
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				expectOrigin := ""
+				if tc.allow {
+					expectOrigin = tc.origin
+				}
+				if got := rec.Header().Get("access-control-allow-origin"); got != expectOrigin {
+					t.Errorf("%s: origin %q; want %q", method, got, expectOrigin)
+				}
+				expectPrivateNetwork := method == http.MethodOptions && tc.allow
+				if got := rec.Header().Get("access-control-allow-private-network") == "true"; got != expectPrivateNetwork {
+					t.Errorf("%s: private network allow %v; want %v", method, got, expectPrivateNetwork)
+				}
+				if !strings.Contains(strings.Join(rec.Header().Values("vary"), ", "), "Origin") {
+					t.Errorf("%s: missing cache variation by origin", method)
+				}
+				if rec.Header().Get("access-control-allow-credentials") != "" {
+					t.Errorf("%s: credential policy unexpectedly changed", method)
+				}
+			}
+		})
 	}
+}
 
-	req = httptest.NewRequest(http.MethodGet, "/health", nil)
-	req.Header.Set("origin", "http://tauri.localhost")
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+func TestDefaultCORSAllowsOnlyLocalDevAndPackagedOrigins(t *testing.T) {
+	handler := NewServer(config.Config{}, nil)
+	for _, origin := range []string{"http://localhost:5173", "http://127.0.0.1:5310", "http://tauri.localhost", "tauri://localhost"} {
+		if !handler.allowedOrigin(origin) {
+			t.Errorf("dev origin rejected: %q", origin)
+		}
+	}
+	for _, origin := range []string{"http://localhost:5173/path", "http://127.0.0.1:5173@example.test", "http://localhost:99999", "http://localhost:0", "http://localhost.example.test:5173", "https://localhost:5173", "http://tauri.localhost.example.test", "https://tauri.localhost"} {
+		if handler.allowedOrigin(origin) {
+			t.Errorf("invalid dev origin accepted: %q", origin)
+		}
+	}
+}
 
-	if rec.Header().Get("access-control-allow-origin") != "http://tauri.localhost" {
-		t.Fatal("expected packaged Tauri kiosk origin to be allowed")
+func TestConfiguredTauriKioskCORS(t *testing.T) {
+	handler := NewServer(config.Config{AllowedOrigins: []string{"http://tauri.localhost"}}, nil).Routes()
+	request := httptest.NewRequest(http.MethodOptions, "/health", nil)
+	request.Header.Set("origin", "http://tauri.localhost")
+	request.Header.Set("access-control-request-private-network", "true")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent || response.Header().Get("access-control-allow-origin") != "http://tauri.localhost" ||
+		response.Header().Get("access-control-allow-private-network") != "true" {
+		t.Errorf("configured kiosk preflight rejected: status %d, headers %v", response.Code, response.Header())
 	}
 }
 

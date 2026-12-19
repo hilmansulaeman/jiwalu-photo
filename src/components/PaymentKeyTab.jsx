@@ -9,24 +9,27 @@ export default function PaymentKeyTab({ adminToken }) {
     activeGateway: 'none'
   });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    fetchKeys();
-  }, []);
-
   const fetchKeys = async () => {
+    setLoading(true);
+    setLoadError('');
     try {
+      if (!adminToken) throw new Error('Login ulang untuk membuka pengaturan gateway.');
       const res = await backendRequest('/api/admin/payment_keys', adminToken);
-      if (res) {
-        setData(res);
-      }
+      if (!res) throw new Error('Pengaturan gateway tidak ditemukan.');
+      setData(res);
     } catch (err) {
-      console.error(err);
+      setLoadError(err.status === 501 ? 'Pengaturan gateway belum tersedia di backend. Hubungi pengelola booth.' : err.message || 'Gagal memuat pengaturan gateway.');
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    fetchKeys();
+  }, [adminToken]);
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -48,7 +51,12 @@ export default function PaymentKeyTab({ adminToken }) {
     <div style={{ padding: '2rem', fontFamily: 'Inter, sans-serif' }}>
       <h2 style={{ marginBottom: '1.5rem', color: '#111' }}>Payment Gateway Keys</h2>
       
-      {loading ? <p>Memuat data...</p> : (
+      {loading ? <p>Memuat data...</p> : loadError ? (
+        <div role="alert">
+          <p>{loadError}</p>
+          <button type="button" onClick={fetchKeys}>Muat ulang pengaturan</button>
+        </div>
+      ) : (
         <form onSubmit={handleSave} style={{ background: '#fff', padding: '2rem', borderRadius: '8px', border: '1px solid #e0e0e0', maxWidth: '800px' }}>
           
           <div style={{ marginBottom: '2rem' }}>

@@ -1,6 +1,9 @@
+import { photoCropPlacement } from './photoCrop.js';
+import { applyBoothPhotoMatrices, getBoothPhotoMatrices } from './boothPhotoFilters.js';
 import { getFrameSettings } from './frameConfig.js';
 import { DEFAULT_FRAME_HEIGHT, DEFAULT_FRAME_WIDTH, fetchCustomFrames, normalizeFrameConfig, validateFrameConfig } from './customFrameConfig.js';
 import { getBackendApiUrl } from './backendApi.js';
+import { BOOTH_GIF_MAX_SIDE, BOOTH_GIF_MAX_FRAMES } from './boothGifLimits.js';
 
 export const TIERS = [
   { id: 'basic', name: 'Basic', pricePerHead: 35000, poseLimit: 8, printLimit: 1 },
@@ -184,7 +187,7 @@ export function getPrintPaper(paperSizeId = '4r', orientation = 'portrait') {
   };
 }
 
-export async function composePhotoCard({ photos, filterId, frameId, frame, frameConfig, slotState, modeId, paperSizeId = '4r', mimeType = 'image/png' }) {
+export async function composePhotoCard({ photos, filterId, frameId, frame, frameConfig, slotState, modeId, paperSizeId = '4r', mimeType = 'image/png', requireCustomArtwork = false, portablePhotoEffects = false }) {
   if (!photos?.length) return null;
 
   // Fallback to modeCount for backward compatibility if needed, but we prefer modeId
@@ -204,6 +207,7 @@ export async function composePhotoCard({ photos, filterId, frameId, frame, frame
 
   const customFrameValidation = customFrame ? validateFrameConfig(customFrame) : null;
   const hasCustomSlots = customFrameValidation?.isUsable && customFrame?.slots?.length > 0;
+  if (requireCustomArtwork && !hasCustomSlots) throw new Error('Frame ini belum siap digunakan.');
 
   // If the custom frame JSON provides specific canvas dimensions, use them.
   // Otherwise: custom frames default to 1080x1920 (Figma export default), grid frames use layout.
@@ -226,6 +230,7 @@ export async function composePhotoCard({ photos, filterId, frameId, frame, frame
 
   if (hasCustomSlots) {
     // --- DRAW CUSTOM SLOTS ---
+    let plate = null;
     customFrame.slots.forEach((slot, index) => {
       const transform = slotState?.[index] || {};
       if (!Number.isInteger(transform.photoIdx)) return;
@@ -236,8 +241,15 @@ export async function composePhotoCard({ photos, filterId, frameId, frame, frame
       const slotFilter = getEditorFilterStyle(transform.filter || 'ORIGINAL');
       const combinedFilter = [baseFilter, slotFilter].filter((filter) => filter && filter !== 'none').join(' ') || 'none';
 
-      drawPhotoInSlot(ctx, img, slot, transform, combinedFilter);
+      const matrices = portablePhotoEffects ? getBoothPhotoMatrices(transform.filter) : null;
+      if (matrices) {
+        plate ??= document.createElement('canvas');
+        drawPortableBoothSlot(ctx, plate, img, slot, transform, matrices);
+      } else {
+        drawPhotoInSlot(ctx, img, slot, transform, portablePhotoEffects ? null : combinedFilter);
+      }
     });
+    if (plate) plate.width = plate.height = 1;
 
   } else {
     const frameSettings = getFrameSettings();
@@ -297,6 +309,7 @@ export async function composePhotoCard({ photos, filterId, frameId, frame, frame
         const overlayImg = await loadImage(customFrame.frameImage);
         ctx.drawImage(overlayImg, 0, 0, canvas.width, canvas.height);
       } catch (e) {
+        if (requireCustomArtwork) throw new Error('Gambar frame tidak tersedia. Coba lagi atau pilih frame lain.');
         console.error('Failed to load custom frame image', e);
       }
     }
@@ -463,9 +476,11 @@ export function drawFrame(ctx, frameId, width, height) {
 }
 
 function drawImageCover(ctx, image, x, y, width, height) {
-  const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
-  const drawnWidth = image.naturalWidth * scale;
-  const drawnHeight = image.naturalHeight * scale;
+  const sourceWidth = image.naturalWidth || image.width;
+  const sourceHeight = image.naturalHeight || image.height;
+  const scale = Math.max(width / sourceWidth, height / sourceHeight);
+  const drawnWidth = sourceWidth * scale;
+  const drawnHeight = sourceHeight * scale;
   const offsetX = x + (width - drawnWidth) / 2;
   const offsetY = y + (height - drawnHeight) / 2;
   ctx.drawImage(image, offsetX, offsetY, drawnWidth, drawnHeight);
@@ -487,24 +502,139 @@ function drawPhotoInSlot(ctx, image, slot, transform = {}, filter = 'none') {
   roundRect(ctx, rx, ry, slot.width, slot.height, slot.borderRadius || 0);
   ctx.clip();
 
-  ctx.filter = filter;
+  // Mirror the finished photo inside the clipped opening. Apply before
+  // positioning/turning the source so a previously chosen off-center crop
+  // reflects in place, without changing which pixels it selected.
+  if (transform.mirrorPhoto === true) ctx.scale(-1, 1);
+  if (filter != null && filter !== 'none') ctx.filter = filter;
+  if (transform.crop) {
+    const placement = photoCropPlacement(slot, image.naturalWidth || image.width, image.naturalHeight || image.height, transform.crop);
+    if (placement) {
+      ctx.translate(placement.x, placement.y);
+      if (placement.rotation) ctx.rotate(placement.rotation * Math.PI / 180);
+      ctx.drawImage(image, -placement.width / 2, -placement.height / 2, placement.width, placement.height);
+      ctx.restore();
+      return;
+    }
+  }
   ctx.translate(Number(transform.x || 0), Number(transform.y || 0));
   ctx.rotate(((Number(transform.rotate) || 0) * Math.PI) / 180);
   ctx.scale(
     (transform.flipH ? -1 : 1) * (Number(transform.zoom) || 1),
     (transform.flipV ? -1 : 1) * (Number(transform.zoom) || 1),
   );
-  drawImageCover(ctx, image, rx, ry, slot.width, slot.height);
-  ctx.filter = 'none';
+  const sourceRotate = Number(slot.sourceRotate);
+  if (sourceRotate === 90 || sourceRotate === -90) {
+    ctx.rotate(sourceRotate * Math.PI / 180);
+    drawImageCover(ctx, image, -slot.height / 2, -slot.width / 2, slot.height, slot.width);
+  } else {
+    drawImageCover(ctx, image, rx, ry, slot.width, slot.height);
+  }
   ctx.restore();
 }
 
-function loadImage(src) {
+function drawPortableBoothSlot(ctx, plate, image, slot, transform, matrices) {
+  // Work on the print-size aperture rather than decoding/copying every
+  // full-resolution source again. Rounded edges and opaque frame art are
+  // composited once, downstream, so no pixel in the frame receives a filter.
+  const scale = Math.min(1, 4096 / Math.max(slot.width, slot.height),
+    Math.sqrt(6000000 / (slot.width * slot.height)));
+  plate.width = Math.max(1, Math.ceil(slot.width * scale));
+  plate.height = Math.max(1, Math.ceil(slot.height * scale));
+  const ink = plate.getContext('2d', { willReadFrequently: true });
+  if (!ink) throw new Error('Filter foto tidak dapat diterapkan.');
+  ink.scale(plate.width/slot.width, plate.height/slot.height);
+  drawPhotoInSlot(ink, image, { ...slot, x:0, y:0, rotate:0, borderRadius:0 }, transform);
+  const pixels = ink.getImageData(0,0,plate.width,plate.height);
+  applyBoothPhotoMatrices(pixels.data, matrices);
+  ink.putImageData(pixels,0,0);
+  const x = -slot.width/2, y = -slot.height/2;
+  ctx.save();
+  ctx.translate(slot.x+slot.width/2, slot.y+slot.height/2);
+  if (slot.rotate) ctx.rotate(slot.rotate*Math.PI/180);
+  ctx.beginPath();
+  roundRect(ctx, x, y, slot.width, slot.height, slot.borderRadius || 0);
+  ctx.clip();
+  ctx.drawImage(plate, x, y, slot.width, slot.height);
+  ctx.restore();
+}
+
+// Compose actual previously painted live samples in their own chosen apertures.
+// Other apertures contain the accepted stills. Photo processing is shared
+// with the print renderer; the original artwork is applied last.
+export async function composeFramedLiveClip({ clip, plan, assignment, signal }) {
+  if (!clip?.frames?.length || !plan?.frameConfig || !assignment?.length ||
+      ![clip.width,clip.height].every(n=>Number.isInteger(n)&&n>=4&&n<=BOOTH_GIF_MAX_SIDE)) return null;
+  const frame = normalizeFrameConfig(plan.frameConfig);
+  if (!validateFrameConfig(frame)?.isUsable || !frame.frameImage) return null;
+  const source = clip.frames.filter(frame => Number.isSafeInteger(frame.poseIndex) && assignment.includes(frame.poseIndex) &&
+    frame.rgba instanceof ArrayBuffer && frame.rgba.byteLength === clip.width*clip.height*4).slice(0,BOOTH_GIF_MAX_FRAMES);
+  if (source.length < 2) return null;
+  const scale = Math.min(1,BOOTH_GIF_MAX_SIDE/Math.max(frame.width,frame.height));
+  const width = Math.max(4,Math.round(frame.width*scale));
+  const height = Math.max(4,Math.round(frame.height*scale));
+  const make = (w,h) => {
+    const canvas=document.createElement('canvas');
+    canvas.width=w; canvas.height=h;
+    return canvas;
+  };
+  const backdrop=make(width,height), live=make(clip.width,clip.height), finished=make(width,height), plate=make(1,1);
+  const base=backdrop.getContext('2d'), moving=live.getContext('2d'), output=finished.getContext('2d',{willReadFrequently:true});
+  if (!base || !moving || !output) throw new Error('Browser tidak dapat membingkai LIVE.');
+  const slots=frame.slots.map(slot=>({...slot,x:slot.x*width/frame.width,y:slot.y*height/frame.height,
+    width:slot.width*width/frame.width,height:slot.height*height/frame.height,borderRadius:(slot.borderRadius||0)*scale}));
+  const draw = (ctx, image, index) => {
+    const transform = plan.slotState[index];
+    const matrices = getBoothPhotoMatrices(transform?.filter);
+    if (matrices) drawPortableBoothSlot(ctx,plate,image,slots[index],transform,matrices);
+    else drawPhotoInSlot(ctx,image,slots[index],transform,null);
+  };
+  try {
+    signal.throwIfAborted();
+    const artwork=await loadImage(frame.frameImage,signal);
+    base.fillStyle=frame.background || '#fffdf8';
+    base.fillRect(0,0,width,height);
+    for (let p=0;p<plan.photos.length;p++) {
+      signal.throwIfAborted();
+      const photo=await loadImage(plan.photos[p].src,signal);
+      plan.slotState.forEach((entry,index)=>{ if(entry.photoIdx===p) draw(base,photo,index); });
+    }
+    const frames=[];
+    for (const sample of source) {
+      signal.throwIfAborted();
+      const jpegPixels = moving.createImageData(clip.width,clip.height);
+      jpegPixels.data.set(new Uint8ClampedArray(sample.rgba));
+      moving.putImageData(jpegPixels,0,0);
+      output.drawImage(backdrop,0,0);
+      assignment.forEach((pose,index)=>{ if(pose===sample.poseIndex) draw(output,live,index); });
+      output.drawImage(artwork,0,0,width,height);
+      frames.push({rgba:output.getImageData(0,0,width,height).data.buffer,delay:sample.delay});
+      if (frames.length%4===0) await new Promise(resolve=>setTimeout(resolve,0));
+    }
+    signal.throwIfAborted();
+    return {kind:'framed-live',width,height,frames};
+  } finally {
+    for (const canvas of [backdrop,live,finished,plate]) canvas.width=canvas.height=1;
+  }
+}
+
+function loadImage(src, signal) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const image = new Image();
+    const cleanup = () => {
+      image.onload = image.onerror = null;
+      signal?.removeEventListener('abort',abort);
+    };
+    const abort = () => {
+      cleanup();
+      image.removeAttribute('src');
+      reject(signal.reason);
+    };
     image.crossOrigin = 'anonymous';
-    image.onload = () => resolve(image);
-    image.onerror = reject;
+    image.onload = () => {cleanup();resolve(image);};
+    image.onerror = error => {cleanup();reject(error);};
+    signal?.addEventListener('abort',abort,{once:true});
     image.src = src;
   });
 }

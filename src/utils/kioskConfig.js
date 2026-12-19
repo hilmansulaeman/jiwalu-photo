@@ -59,13 +59,16 @@ export const normalizeCameraProfiles = (settings = {}) => {
       id,
       name: profile.name || (index === 0 ? 'Cam 1 (Normal Angle)' : 'Cam 2 (Wide Angle)'),
       deviceId: profile.deviceId || '',
-      deviceLabel: profile.deviceLabel || '',
+      ...(profile.captureMode === 'webcam' && profile.useBrowserDefault === true ? { useBrowserDefault: true } : {}),
+      // Older admin dropdowns saved placeholder text as if it were a camera name.
+      deviceLabel: !profile.deviceId && ['Default Kamera (Depan)', 'Default Kamera (Belakang)'].includes(profile.deviceLabel)
+        ? '' : profile.deviceLabel || '',
       // Allow dynamic captureMode (webcam or dslr). Defaults to dslr for compatibility.
       captureMode: profile.captureMode || 'dslr',
       tetherPort: (profile.captureMode || 'dslr') === 'dslr' ? (profile.tetherPort || '') : '',
       facingMode: profile.facingMode || (index === 0 ? settings.defaultCamera || 'user' : 'environment'),
       mirror: typeof profile.mirror === 'boolean' ? profile.mirror : index === 0 ? settings.mirrorCamera !== false : false,
-      enabled: true, // Forcibly enabled both cameras for now
+      enabled: profile.enabled !== false,
     };
   });
 };
@@ -91,11 +94,43 @@ export function getCameraProfiles(settings = getKioskSettings()) {
   return normalizeCameraProfiles(settings).filter(profile => profile.enabled);
 }
 
+// A paid customer can open only the actual saved primary, never a
+// synthesized defaults object. Camera 2 is usable only if it is the first
+// explicitly present enabled profile, not as recovery from an enabled Cam 1.
+export function getSavedBoothCameraProfile() {
+  let settings;
+  try { settings = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); }
+  catch { return null; }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null;
+  const present = Array.isArray(settings.cameraProfiles) && settings.cameraProfiles.length
+    ? ['camera-1', 'camera-2'].map((id, i) => {
+      const raw = settings.cameraProfiles.find(profile => profile?.id === id)
+        || (settings.cameraProfiles[i] && !settings.cameraProfiles[i].id ? settings.cameraProfiles[i] : null);
+      return raw && typeof raw === 'object' ? { ...raw, id } : null;
+    })
+    : (settings.cameraDeviceId || settings.cameraDeviceLabel ? createLegacyCameraProfiles(settings) : []);
+  const saved = present.find(profile => profile && profile.enabled !== false);
+  if (!saved || !['dslr', 'webcam'].includes(saved.captureMode)) return null;
+  if (saved.captureMode === 'dslr' && !(typeof saved.tetherPort === 'string' && saved.tetherPort.trim())) return null;
+  if (saved.captureMode === 'webcam') {
+    const id = typeof saved.deviceId === 'string' ? saved.deviceId : '';
+    const label = typeof saved.deviceLabel === 'string' ? saved.deviceLabel.trim() : '';
+    if (!id.trim() && !label && saved.useBrowserDefault !== true) return null;
+    if ((id === 'default' || id === 'communications') && !label) return null;
+    if ((saved.deviceId && !id) || (saved.deviceLabel && typeof saved.deviceLabel !== 'string')) return null;
+  }
+  // Keep the saved raw USB port (including spaces) verbatim.
+  const profile = normalizeCameraProfiles({ ...settings, cameraProfiles: [saved] }).find(candidate => candidate.id === saved.id);
+  if (!profile || (profile.captureMode === 'webcam' && !profile.deviceId &&
+      !profile.deviceLabel && !profile.useBrowserDefault)) return null;
+  return profile;
+}
+
 export function saveKioskSettings(settings) {
   try {
     const cameraProfiles = normalizeCameraProfiles(settings);
     const firstCamera = cameraProfiles[0];
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+    const saved = {
       ...settings,
       cameraProfiles,
       // Preserve these legacy fields for existing kiosk configurations.
@@ -107,13 +142,49 @@ export function saveKioskSettings(settings) {
       publicFrontendUrl: trimTrailingSlash(settings.publicFrontendUrl),
       publicGalleryBaseUrl: trimTrailingSlash(settings.publicGalleryBaseUrl),
       backendApiUrl: trimTrailingSlash(settings.backendApiUrl),
-    }));
-    saveKioskSettingsToServer(settings);
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+    saveKioskSettingsToServer(saved);
     return true;
   } catch (e) {
     console.error('Failed to save kiosk settings', e);
     return false;
   }
+}
+
+// Source/type is explicit: browser IDs and raw EDSDK ports are unrelated.
+export function selectCameraDevice(settings, profileId, selection) {
+  if (!selection) return settings;
+  return {
+    ...settings,
+    cameraProfiles: settings.cameraProfiles.map(profile => profile.id !== profileId ? profile : {
+      ...profile,
+      captureMode: selection.kind === 'dslr' ? 'dslr' : 'webcam',
+      useBrowserDefault: selection.kind === 'default',
+      deviceId: selection.kind === 'webcam' ? selection.deviceId : '',
+      deviceLabel: selection.label || '',
+      tetherPort: selection.kind === 'dslr' ? selection.port : '',
+    }),
+  };
+}
+
+export function applyRecoveredWebcam(settings, previous, resolved) {
+  if (!resolved?.recovered || !resolved.deviceId || !resolved.deviceLabel || !previous?.id) return settings;
+  const current = settings.cameraProfiles.find(profile => profile.id === previous.id);
+  if (!current || current.captureMode !== 'webcam' || current.deviceId !== previous.deviceId
+    || current.deviceLabel !== previous.deviceLabel) return settings;
+  return selectCameraDevice(settings, current.id, {
+    kind: 'webcam',
+    deviceId: resolved.deviceId,
+    label: resolved.deviceLabel,
+  });
+}
+
+export function persistRecoveredWebcam(previous, resolved, projectId) {
+  if (!resolved?.recovered || projectId !== getActiveProjectId()) return;
+  const settings = getKioskSettings();
+  const updated = applyRecoveredWebcam(settings, previous, resolved);
+  if (updated !== settings) saveKioskSettings(updated);
 }
 
 export function getPublicGalleryBaseUrl(settings = getKioskSettings()) {

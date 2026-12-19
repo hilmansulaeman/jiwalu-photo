@@ -41,8 +41,14 @@ const writeHistory = (history = []) => {
 
 export function saveRecoverySession(session) {
   try {
-    const existingRaw = window.localStorage.getItem(RECOVERY_KEY);
-    const existing = existingRaw ? JSON.parse(existingRaw) : {};
+    const sessionKey = getSessionKey(session);
+    if (!sessionKey) return false;
+
+    const history = readHistory();
+    const last = getRecoverySession();
+    // Recovery data (including pending media) belongs only to the matching session.
+    const existing = getSessionKey(last) === sessionKey
+      ? last : history.find(item => getSessionKey(item) === sessionKey) || {};
     const nextSession = {
       ...existing,
       ...session,
@@ -51,8 +57,6 @@ export function saveRecoverySession(session) {
     };
     window.localStorage.setItem(RECOVERY_KEY, JSON.stringify(nextSession));
 
-    const sessionKey = getSessionKey(nextSession);
-    const history = readHistory();
     const nextHistory = [
       nextSession,
       ...history.filter(item => getSessionKey(item) !== sessionKey),

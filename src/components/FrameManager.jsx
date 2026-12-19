@@ -1,14 +1,36 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { backendRequest, getBackendApiUrl } from '../utils/backendApi.js';
-import { detectTransparentHoles } from '../utils/transparencyDetector.js';
+import { backendRequest, getFramePhotoApiUrl } from '../utils/backendApi.js';
+import { detectSmartFrameFile } from '../utils/smartFrameDetection.js';
+import { makeSmartFramePayload, readSmartFrameSlots, slotPoseIndex, smartFrameLayout } from '../utils/smartFramePreset.js';
+import SmartFrameDialog from './SmartFrameDialog.jsx';
+import { FRAME_PHOTO_WIDTH, FRAME_PHOTO_HEIGHT, FRAME_PHOTO_SIZE_TEXT, localFrameAssetURL, requireFramePhotoSize, uploadFramePhoto, createBlankFramePhoto } from '../utils/framePhotoSize.js';
 import {
   Search, Grid, List, ChevronDown, X, File, Plus, Wand2,
   Trash2, Download, UploadCloud, ArrowLeft
 } from './ui/icons.jsx';
 
+const requestFramePhoto = (path, token, options = {}) => backendRequest(path, token, {
+  ...options, apiBase: getFramePhotoApiUrl(), cache: 'no-store', redirect: 'error',
+});
+
 // ==============================================
 // FRAME OPTIONS MODAL
 // ==============================================
+function SavedFrameSlotLabels({ frame }) {
+  let config;
+  try { config = JSON.parse(frame.slotJson || '{}'); } catch { config = {}; }
+  const width = Number(config?.width) || 1080, height = Number(config?.height) || 1920;
+  if (!frame.slots.length) return null;
+  return <svg aria-hidden="true" viewBox={`0 0 ${width} ${height}`}
+    className="absolute inset-0 z-20 pointer-events-none w-full h-full">
+    {frame.slots.map((slot, index) => <text key={index} x={slot.x + slot.width / 2} y={slot.y + slot.height / 2}
+      fill="#293449" stroke="#fff" strokeWidth="3" paintOrder="stroke" textAnchor="middle"
+      dominantBaseline="central" fontWeight="800" fontSize={Math.min(slot.width * .42,slot.height * .42)}>
+      {slotPoseIndex(slot, index) + 1}
+    </text>)}
+  </svg>;
+}
+
 function FrameOptionsModal({ frame, onClose, onToggleActive, onDelete }) {
   if (!frame) return null;
   return (
@@ -63,13 +85,10 @@ export default function FrameManager({ adminToken }) {
   // Load frames
   const loadFrames = async () => {
     try {
-      const backendFrames = await backendRequest('/api/admin/frames', adminToken);
+      const backendFrames = await requestFramePhoto('/api/admin/frames', adminToken);
       const framesArray = Array.isArray(backendFrames) ? backendFrames : [];
       const mappedFrames = framesArray.map(f => {
-        let slots = [];
-        try {
-          if (f.slotJson) slots = JSON.parse(f.slotJson);
-        } catch (e) { }
+        const slots = readSmartFrameSlots(f.slotJson);
         return {
           ...f,
           url: f.imageUrl,
@@ -106,7 +125,7 @@ export default function FrameManager({ adminToken }) {
 
     slots.forEach((s, i) => {
       rects += `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}" fill="#e2e8f0" rx="${s.borderRadius || 20}" />
-       <text x="${s.x + s.width / 2}" y="${s.y + s.height / 2 + 20}" font-family="sans-serif" font-size="64" font-weight="bold" fill="#94a3b8" text-anchor="middle">${i + 1}</text>`;
+       <text x="${s.x + s.width / 2}" y="${s.y + s.height / 2 + 20}" font-family="sans-serif" font-size="64" font-weight="bold" fill="#94a3b8" text-anchor="middle">${slotPoseIndex(s, i) + 1}</text>`;
     });
 
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" height="100%">
@@ -118,19 +137,16 @@ export default function FrameManager({ adminToken }) {
 
   const handleCreateBlankFrame = async (name, slots = []) => {
     try {
+      const imageUrl = await uploadFramePhoto(await createBlankFramePhoto(), 'bingkai-kosong.png',
+        getFramePhotoApiUrl(), adminToken);
       const payload = {
-        name: name || 'Untitled Frame',
-        imageUrl: 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==',
-        templateType: 'strip',
-        layoutCount: slots.length,
-        paperSize: 'strip-2x6',
-        orientation: 'portrait',
-        printCopies: 2,
-        active: true,
-        slotJson: JSON.stringify(slots)
+        name: name || 'Untitled Frame', imageUrl, templateType: 'strip',
+        layoutCount: slots.length, paperSize: 'strip-2x6', orientation: 'portrait',
+        printCopies: 2, active: true,
+        slotJson: JSON.stringify({ width: FRAME_PHOTO_WIDTH, height: FRAME_PHOTO_HEIGHT, slots }),
       };
 
-      await backendRequest('/api/admin/frames', adminToken, {
+      await requestFramePhoto('/api/admin/frames', adminToken, {
         method: 'POST',
         body: JSON.stringify(payload)
       });
@@ -148,9 +164,10 @@ export default function FrameManager({ adminToken }) {
       delete payload.url;
       delete payload.photoCount;
       delete payload.disabled;
+      delete payload.slots;
 
       const rawId = frame.id.replace(/^custom_/, '');
-      await backendRequest(`/api/admin/frames/${rawId}`, adminToken, {
+      await requestFramePhoto(`/api/admin/frames/${rawId}`, adminToken, {
         method: 'PUT',
         body: JSON.stringify(payload)
       });
@@ -164,7 +181,7 @@ export default function FrameManager({ adminToken }) {
   const handleDeleteFrame = async (id) => {
     try {
       const rawId = id.replace(/^custom_/, '');
-      await backendRequest(`/api/admin/frames/${rawId}`, adminToken, {
+      await requestFramePhoto(`/api/admin/frames/${rawId}`, adminToken, {
         method: 'DELETE'
       });
       loadFrames();
@@ -248,30 +265,10 @@ export default function FrameManager({ adminToken }) {
                   {frame.url && !frame.url.startsWith('data:image/svg+xml') && !frame.url.startsWith('data:image/gif') ? (
                     <div className="relative w-full h-full flex items-center justify-center group-hover:scale-105 transition-transform">
                       <img src={frame.url} alt={frame.name} className="absolute inset-0 m-auto max-w-full max-h-full object-contain drop-shadow-md z-10" />
-                      <div className="absolute inset-0 m-auto z-20 pointer-events-none" style={{ aspectRatio: '1080/1920', maxHeight: '100%', maxWidth: '100%', height: '100%' }}>
-                        {(() => {
-                          try {
-                            const slots = JSON.parse(frame.slotJson || '[]');
-                            return slots.map((s, i) => (
-                              <div 
-                                key={i}
-                                className="absolute flex items-center justify-center text-gray-500 font-black text-4xl drop-shadow-lg"
-                                style={{
-                                  left: `${(s.x / 1080) * 100}%`,
-                                  top: `${(s.y / 1920) * 100}%`,
-                                  width: `${(s.width / 1080) * 100}%`,
-                                  height: `${(s.height / 1920) * 100}%`,
-                                }}
-                              >
-                                {i + 1}
-                              </div>
-                            ));
-                          } catch(e) { return null; }
-                        })()}
-                      </div>
+                      <SavedFrameSlotLabels frame={frame} />
                     </div>
                   ) : (
-                    <img src={generateSvgForSlots(JSON.parse(frame.slotJson || '[]'))} alt={frame.name} className="max-w-full max-h-full object-contain drop-shadow-md group-hover:scale-105 transition-transform" />
+                    <img src={generateSvgForSlots(readSmartFrameSlots(frame.slotJson))} alt={frame.name} className="max-w-full max-h-full object-contain drop-shadow-md group-hover:scale-105 transition-transform" />
                   )}
                   {!frame.active && (
                     <div className="absolute top-2 right-2 bg-gray-800 text-white text-[10px] px-2 py-1 rounded font-bold">INACTIVE</div>
@@ -308,30 +305,10 @@ export default function FrameManager({ adminToken }) {
                   {frame.url && !frame.url.startsWith('data:image/svg+xml') && !frame.url.startsWith('data:image/gif') ? (
                     <div className="relative w-full h-full flex items-center justify-center group-hover:scale-105 transition-transform">
                       <img src={frame.url} alt={frame.name} className="absolute inset-0 m-auto max-w-full max-h-full object-contain drop-shadow-md z-10" />
-                      <div className="absolute inset-0 m-auto z-20 pointer-events-none" style={{ aspectRatio: '1080/1920', maxHeight: '100%', maxWidth: '100%', height: '100%' }}>
-                        {(() => {
-                          try {
-                            const slots = JSON.parse(frame.slotJson || '[]');
-                            return slots.map((s, i) => (
-                              <div 
-                                key={i}
-                                className="absolute flex items-center justify-center text-gray-500 font-black text-xl drop-shadow-lg"
-                                style={{
-                                  left: `${(s.x / 1080) * 100}%`,
-                                  top: `${(s.y / 1920) * 100}%`,
-                                  width: `${(s.width / 1080) * 100}%`,
-                                  height: `${(s.height / 1920) * 100}%`,
-                                }}
-                              >
-                                {i + 1}
-                              </div>
-                            ));
-                          } catch(e) { return null; }
-                        })()}
-                      </div>
+                      <SavedFrameSlotLabels frame={frame} />
                     </div>
                   ) : (
-                    <img src={generateSvgForSlots(JSON.parse(frame.slotJson || '[]'))} alt={frame.name} className="max-w-full max-h-full object-contain drop-shadow-md group-hover:scale-105 transition-transform" />
+                    <img src={generateSvgForSlots(readSmartFrameSlots(frame.slotJson))} alt={frame.name} className="max-w-full max-h-full object-contain drop-shadow-md group-hover:scale-105 transition-transform" />
                   )}
                 </div>
                 <div className="ml-6 flex-1">
@@ -339,7 +316,7 @@ export default function FrameManager({ adminToken }) {
                   <p className="text-sm text-gray-500">
                     {(() => {
                       try {
-                        return JSON.parse(frame.slotJson || '[]').length;
+                        return readSmartFrameSlots(frame.slotJson).length;
                       } catch {
                         return 0;
                       }
@@ -388,35 +365,12 @@ export default function FrameManager({ adminToken }) {
         <AddAssetModal
           adminToken={adminToken}
           onClose={() => setShowAssetModal(false)}
-          onAssetSelected={async ({ assetUrl, detectedSlots }) => {
+          onAssetSelected={async (assetUrl, layout) => {
+            await requestFramePhoto('/api/admin/frames', adminToken, {
+              method: 'POST', body: JSON.stringify(makeSmartFramePayload(assetUrl, layout)),
+            });
             setShowAssetModal(false);
-            try {
-              if (!detectedSlots || detectedSlots.length === 0) {
-                alert("Peringatan: Sistem tidak dapat mendeteksi lubang transparan atau warna hijau stabilo pada gambar ini. Bingkai akan diunggah dengan 1 kotak default. Untuk hasil otomatis, pastikan gambar dilubangi (PNG) atau gunakan kotak Hijau Stabilo!");
-              }
-              const payloadSlots = detectedSlots && detectedSlots.length > 0 ? detectedSlots : [
-                { x: 100, y: 100, width: 880, height: 1720, borderRadius: 20 }
-              ];
-              const payload = {
-                name: 'Bingkai Upload',
-                imageUrl: assetUrl,
-                templateType: 'print_sheet',
-                layoutCount: payloadSlots.length,
-                paperSize: '4r',
-                orientation: 'portrait',
-                printCopies: 2,
-                active: true,
-                slotJson: JSON.stringify(payloadSlots)
-              };
-
-              await backendRequest('/api/admin/frames', adminToken, {
-                method: 'POST',
-                body: JSON.stringify(payload)
-              });
-              loadFrames();
-            } catch (e) {
-              alert('Gagal membuat bingkai: ' + e.message);
-            }
+            loadFrames();
           }}
         />
       )}
@@ -440,7 +394,14 @@ function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
     { id: 9, name: 'Newspaper Three Up', type: 'blank', desc: '3 placeholders · rect', slots: [{ x: 40, y: 40, width: 1000, height: 586, borderRadius: 0 }, { x: 40, y: 666, width: 1000, height: 586, borderRadius: 0 }, { x: 40, y: 1292, width: 1000, height: 586, borderRadius: 0 }] },
     { id: 10, name: 'Newspaper Lede Side', type: 'blank', desc: '3 placeholders · rect', slots: [{ x: 40, y: 40, width: 480, height: 1840, borderRadius: 0 }, { x: 560, y: 40, width: 480, height: 900, borderRadius: 0 }, { x: 560, y: 980, width: 480, height: 900, borderRadius: 0 }] },
     { id: 11, name: 'Circle Grid', type: 'blank', desc: '4 placeholders · circle', slots: [{ x: 40, y: 460, width: 480, height: 480, borderRadius: 240 }, { x: 560, y: 460, width: 480, height: 480, borderRadius: 240 }, { x: 40, y: 980, width: 480, height: 480, borderRadius: 240 }, { x: 560, y: 980, width: 480, height: 480, borderRadius: 240 }] },
-  ];
+  ].map(template => ({...template, slots: Array.isArray(template.slots) ? template.slots.map(slot => ({
+    ...slot,
+    x: Math.round(slot.x * FRAME_PHOTO_WIDTH / 1080),
+    width: Math.round(slot.width * FRAME_PHOTO_WIDTH / 1080),
+    y: Math.round(slot.y * FRAME_PHOTO_HEIGHT / 1920),
+    height: Math.round(slot.height * FRAME_PHOTO_HEIGHT / 1920),
+    borderRadius: Math.round(slot.borderRadius * FRAME_PHOTO_HEIGHT / 1920),
+  })) : template.slots }));
 
   const [frameName, setFrameName] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState(null);
@@ -459,8 +420,8 @@ function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
           const padY = 120;
           const padX = 80;
           const gap = 60;
-          const sWidth = 1080 - (padX * 2);
-          const availHeight = 1920 - (padY * 2);
+          const sWidth = FRAME_PHOTO_WIDTH - (padX * 2);
+          const availHeight = FRAME_PHOTO_HEIGHT - (padY * 2);
           const totalGaps = Math.max(0, numSlots - 1) * gap;
           const sHeight = Math.floor((availHeight - totalGaps) / numSlots);
 
@@ -482,7 +443,7 @@ function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
 
         <div className="flex justify-between items-center p-5 border-b border-gray-100">
-          <h3 className="text-xl font-bold text-gray-900">Buat Bingkai Baru</h3>
+          <div><h3 className="text-xl font-bold text-gray-900">Buat Bingkai Baru</h3><p className="text-sm text-gray-500">Ukuran tetap: {FRAME_PHOTO_SIZE_TEXT}</p></div>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-full p-1 transition-colors">
             <X size={20} />
           </button>
@@ -536,11 +497,11 @@ function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
                         key={i}
                         className="bg-gray-200 absolute flex items-center justify-center text-gray-400 text-[10px] font-bold shadow-[inset_0_0_2px_rgba(0,0,0,0.1)]"
                         style={{
-                          left: `${(s.x / 1080) * 100}%`,
-                          top: `${(s.y / 1920) * 100}%`,
-                          width: `${(s.width / 1080) * 100}%`,
-                          height: `${(s.height / 1920) * 100}%`,
-                          borderRadius: s.borderRadius ? `${(s.borderRadius / 1080) * 100}%` : '2px'
+                          left: `${(s.x / FRAME_PHOTO_WIDTH) * 100}%`,
+                          top: `${(s.y / FRAME_PHOTO_HEIGHT) * 100}%`,
+                          width: `${(s.width / FRAME_PHOTO_WIDTH) * 100}%`,
+                          height: `${(s.height / FRAME_PHOTO_HEIGHT) * 100}%`,
+                          borderRadius: s.borderRadius ? `${(s.borderRadius / FRAME_PHOTO_WIDTH) * 100}%` : '2px'
                         }}
                       >
                         {i + 1}
@@ -588,159 +549,64 @@ function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
 function AddAssetModal({ onClose, onAssetSelected, adminToken }) {
   const [assets, setAssets] = useState([]);
   const [isUploading, setIsUploading] = useState(false);
-  const [imageUrl, setImageUrl] = useState('');
+  const [fileError, setFileError] = useState('');
 
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const fileInputRef = useRef(null);
 
   useEffect(() => {
-    backendRequest('/api/admin/frames', adminToken).then(res => {
-      setAssets(res.data || []);
+    requestFramePhoto('/api/admin/frames', adminToken).then(res => {
+      setAssets(Array.isArray(res) ? res : res?.data || []);
     }).catch(e => console.error(e));
   }, [adminToken]);
 
-  const handleUpload = async (file) => {
-    if (!file) return;
+  const [draft, setDraft] = useState(null);
+  const cycle = useRef(0);
+  const uploaded = useRef(null);
+  useEffect(() => () => { cycle.current++; }, []);
+
+  const prepareFrame = async (readFile, source = null) => {
+    const request = ++cycle.current;
+    setFileError('');
     setIsUploading(true);
     try {
-      // Auto-punch holes using HTML5 Canvas & Computer Vision projection mapping
-      const processedResult = await new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          canvas.width = 1080;
-          canvas.height = 1920;
-          const ctx = canvas.getContext('2d');
-          
-          // Draw image using object-contain math to preserve aspect ratio
-          const scale = Math.min(1080 / img.width, 1920 / img.height);
-          const drawW = img.width * scale;
-          const drawH = img.height * scale;
-          const drawX = (1080 - drawW) / 2;
-          const drawY = (1920 - drawH) / 2;
-
-          ctx.drawImage(img, drawX, drawY, drawW, drawH);
-
-          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const data = imgData.data;
-          const w = canvas.width;
-          const h = canvas.height;
-
-          // CHROMA KEY OR TRANSPARENCY DETECTION
-          const isSlotTarget = (r, g, b, a) => {
-             if (a < 50) return true; // Already transparent hole
-             return g > 80 && g > r * 1.1 && g > b * 1.1; // Extremely forgiving green screen
-          };
-          
-          // 1. Pixel-perfect Chroma Key Erasure
-          // Make all target pixels truly transparent first
-          for (let i = 0; i < data.length; i += 4) {
-             if (isSlotTarget(data[i], data[i+1], data[i+2], data[i+3])) {
-                data[i+3] = 0; // Make pixel transparent
-             }
-          }
-          ctx.putImageData(imgData, 0, 0);
-
-          // 2. Breadth-First Search (BFS) to find contiguous transparent regions (holes)
-          const visited = new Uint8Array(w * h);
-          const blobs = [];
-          
-          for (let y = 0; y < h; y++) {
-            for (let x = 0; x < w; x++) {
-              const idx = y * w + x;
-              if (!visited[idx] && data[idx * 4 + 3] < 50) {
-                 // Found a new transparent region
-                 let minX = x, maxX = x, minY = y, maxY = y;
-                 let touchesEdge = false;
-                 
-                 // Manual queue for BFS to avoid recursion limit
-                 const queueX = [x];
-                 const queueY = [y];
-                 visited[idx] = 1;
-                 
-                 let head = 0;
-                 while(head < queueX.length) {
-                    const cx = queueX[head];
-                    const cy = queueY[head];
-                    head++;
-                    
-                    if (cx === 0 || cx === w - 1 || cy === 0 || cy === h - 1) touchesEdge = true;
-                    if (cx < minX) minX = cx;
-                    if (cx > maxX) maxX = cx;
-                    if (cy < minY) minY = cy;
-                    if (cy > maxY) maxY = cy;
-                    
-                    // check 4 neighbors
-                    if (cx > 0 && !visited[cy * w + (cx - 1)] && data[(cy * w + (cx - 1)) * 4 + 3] < 50) {
-                       visited[cy * w + (cx - 1)] = 1;
-                       queueX.push(cx - 1); queueY.push(cy);
-                    }
-                    if (cx < w - 1 && !visited[cy * w + (cx + 1)] && data[(cy * w + (cx + 1)) * 4 + 3] < 50) {
-                       visited[cy * w + (cx + 1)] = 1;
-                       queueX.push(cx + 1); queueY.push(cy);
-                    }
-                    if (cy > 0 && !visited[(cy - 1) * w + cx] && data[((cy - 1) * w + cx) * 4 + 3] < 50) {
-                       visited[(cy - 1) * w + cx] = 1;
-                       queueX.push(cx); queueY.push(cy - 1);
-                    }
-                    if (cy < h - 1 && !visited[(cy + 1) * w + cx] && data[((cy + 1) * w + cx) * 4 + 3] < 50) {
-                       visited[(cy + 1) * w + cx] = 1;
-                       queueX.push(cx); queueY.push(cy + 1);
-                    }
-                 }
-                 
-                 // If the region touches the edge, it's likely the outer transparent background, NOT a hole!
-                 if (!touchesEdge && (maxX - minX > 20) && (maxY - minY > 20)) {
-                    blobs.push({ x: minX, y: minY, width: maxX - minX, height: maxY - minY, borderRadius: 0 });
-                 }
-              } else {
-                 visited[idx] = 1; // Mark opaque pixels as visited
-              }
-            }
-          }
-          
-          // Sort slots top-to-bottom, left-to-right
-          blobs.sort((a, b) => {
-            if (Math.abs(a.y - b.y) > 50) return a.y - b.y;
-            return a.x - b.x;
-          });
-          
-          // Coordinates are already in 1080x1920 base space!
-          const detectedSlots = blobs.map(b => ({
-             x: b.x,
-             y: b.y,
-             width: b.width,
-             height: b.height,
-             borderRadius: 20
-          }));
-          
-          canvas.toBlob((blob) => {
-            if (blob) resolve({ blob, detectedSlots });
-            else reject(new Error('Canvas toBlob failed'));
-          }, 'image/png');
-        };
-        img.onerror = () => reject(new Error('Gagal membaca gambar'));
-        img.src = URL.createObjectURL(file);
-      });
-
-      const formData = new FormData();
-      formData.append('file', processedResult.blob, file.name.replace(/\.[^/.]+$/, "") + "_transparent.png");
-
-      const res = await fetch(`${getBackendApiUrl()}/api/admin/frames/upload`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${adminToken}` },
-        body: formData
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const resData = await res.json();
-
-      const assetUrl = resData.data?.url || resData.url || resData.imageUrl;
-      onAssetSelected({ assetUrl, detectedSlots: processedResult.detectedSlots });
-    } catch (err) {
-      alert('Gagal upload: ' + err.message);
+      const scanned = await detectSmartFrameFile(await readFile());
+      if (cycle.current === request) {
+        uploaded.current = scanned.convertedColorKey ? null : source;
+        setDraft(scanned);
+      }
+    } catch (error) {
+      if (cycle.current === request) setFileError(error.message || 'Frame tidak dapat dideteksi.');
     } finally {
-      setIsUploading(false);
+      if (cycle.current === request) {
+        setIsUploading(false);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      }
     }
+  };
+
+  const handleUpload = file => { if (file) prepareFrame(() => file); };
+
+  const saveSmartFrame = async layout => {
+    requireFramePhotoSize(layout.width, layout.height);
+    if (!uploaded.current) uploaded.current = await uploadFramePhoto(layout.blob,
+      layout.convertedColorKey ? layout.originalName.replace(/\.[^/.]+$/, '') + '_transparent.png' : layout.originalName,
+      getFramePhotoApiUrl(), adminToken);
+    await onAssetSelected(uploaded.current, layout);
+  };
+
+  const useExistingAsset = assetUrl => {
+    const local = localFrameAssetURL(assetUrl, getFramePhotoApiUrl(), window.location.origin);
+    if (!local) {
+      setFileError('Aset lama tetap tersimpan. Untuk membuat bingkai baru, pilih file PNG atau JPG berukuran tepat ' + FRAME_PHOTO_SIZE_TEXT + '.');
+      return;
+    }
+    prepareFrame(async () => {
+      const res = await fetch(local.href, {redirect:'error'});
+      if (!res.ok) throw new Error('File aset tersimpan tidak bisa dibuka.');
+      const blob = await res.blob();
+      return new window.File([blob], local.pathname.split('/').at(-1), {type:blob.type});
+    }, local.href);
   };
 
   const handleFileChange = (e) => {
@@ -756,6 +622,9 @@ function AddAssetModal({ onClose, onAssetSelected, adminToken }) {
       handleUpload(e.dataTransfer.files[0]);
     }
   };
+
+  if (draft) return <SmartFrameDialog draft={draft} onConfirm={saveSmartFrame}
+    onCancel={() => { uploaded.current = null; setDraft(null); }} />;
 
   return (
     <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
@@ -778,7 +647,7 @@ function AddAssetModal({ onClose, onAssetSelected, adminToken }) {
             {assets.slice(0, 10).map((asset, i) => (
               <div
                 key={i}
-                onClick={() => onAssetSelected(asset.imageUrl || asset.url)}
+                onClick={() => useExistingAsset(asset.imageUrl || asset.url)}
                 className="bg-white rounded-lg border border-gray-200 aspect-square flex items-center justify-center p-2 relative group cursor-pointer hover:border-blue-400 shadow-sm overflow-hidden"
               >
                 <img src={asset.imageUrl || asset.url} alt="asset" className="max-w-full max-h-full object-contain" />
@@ -805,7 +674,8 @@ function AddAssetModal({ onClose, onAssetSelected, adminToken }) {
             onClick={() => fileInputRef.current?.click()}
           >
             <UploadCloud size={36} className="text-gray-400 mb-3" />
-            <p className="text-gray-600 font-medium">Letakkan gambar di sini atau klik untuk unggah</p>
+            <p className="text-gray-600 font-medium">Letakkan gambar di sini atau klik untuk memilih</p>
+            <p className="text-sm text-gray-600">PNG atau JPG · wajib {FRAME_PHOTO_SIZE_TEXT} (lebar × tinggi) · tanpa resize</p>
             <input
               type="file"
               accept="image/png, image/jpeg"
@@ -813,24 +683,10 @@ function AddAssetModal({ onClose, onAssetSelected, adminToken }) {
               ref={fileInputRef}
               onChange={handleFileChange}
             />
-            {isUploading && <p className="text-blue-500 text-sm mt-2 font-bold animate-pulse">Mengunggah...</p>}
+            {isUploading && <p className="text-blue-500 text-sm mt-2 font-bold animate-pulse">Mendeteksi kotak foto…</p>}
           </div>
 
-          <div className="flex gap-3">
-            <input
-              type="text"
-              placeholder="Masukkan URL gambar"
-              className="flex-1 border border-gray-300 rounded-lg px-4 py-2 text-sm outline-none focus:border-blue-500"
-              value={imageUrl}
-              onChange={(e) => setImageUrl(e.target.value)}
-            />
-            <button
-              onClick={() => imageUrl && onAssetSelected(imageUrl)}
-              className="bg-[#3b82f6] hover:bg-blue-600 text-white px-6 py-2 rounded-lg font-semibold text-sm transition-colors whitespace-nowrap"
-            >
-              Tambah URL
-            </button>
-          </div>
+          {fileError && <p role="alert" className="text-sm font-medium text-red-700">{fileError}</p>}
         </div>
 
         <div className="p-4 border-t border-gray-100 bg-white flex justify-end gap-3">

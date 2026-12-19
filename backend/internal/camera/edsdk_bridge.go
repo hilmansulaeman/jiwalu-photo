@@ -102,7 +102,7 @@ func (p *EdsdkBridgeProvider) Capture(ctx context.Context, port string) ([]byte,
 }
 
 func pathSegment(value string) string {
-	return url.PathEscape(strings.TrimSpace(value))
+	return url.PathEscape(value)
 }
 
 func (p *EdsdkBridgeProvider) LiveViewFrame(ctx context.Context) ([]byte, string, error) {

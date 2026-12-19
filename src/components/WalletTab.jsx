@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { backendRequest } from '../utils/backendApi.js';
 
-export default function WalletTab() {
+export default function WalletTab({ adminToken }) {
   const [activeSubTab, setActiveSubTab] = useState('platform');
   const [data, setData] = useState({
     settings: { accountName: '', accountNumber: '', bankName: '', withdrawalPref: '' },
@@ -10,24 +10,29 @@ export default function WalletTab() {
     balance: 0
   });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [withdrawLoading, setWithdrawLoading] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
 
-  useEffect(() => {
-    fetchWalletData();
-  }, []);
-
   const fetchWalletData = async () => {
+    setLoading(true);
+    setLoadError('');
     try {
-      const res = await backendRequest('/api/admin/wallet', localStorage.getItem('admin_token'));
+      if (!adminToken) throw new Error('Login ulang untuk membuka dompet.');
+      const res = await backendRequest('/api/admin/wallet', adminToken);
+      if (!res?.settings || !Array.isArray(res.withdrawals)) throw new Error('Data dompet tidak dapat dibaca.');
       setData(res);
     } catch (err) {
-      console.error(err);
+      setLoadError(err.status === 501 ? 'Fitur dompet belum tersedia di backend.' : err.message || 'Gagal memuat dompet.');
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    fetchWalletData();
+  }, [adminToken]);
 
   const handleWithdraw = async (e) => {
     e.preventDefault();
@@ -42,7 +47,7 @@ export default function WalletTab() {
 
     setWithdrawLoading(true);
     try {
-      const res = await backendRequest('/api/admin/wallet/withdraw', localStorage.getItem('admin_token'), {
+      const res = await backendRequest('/api/admin/wallet/withdraw', adminToken, {
         method: 'POST',
         body: JSON.stringify({ amount: parseInt(withdrawAmount) })
       });
@@ -60,7 +65,7 @@ export default function WalletTab() {
     e.preventDefault();
     setSettingsSaving(true);
     try {
-      const res = await backendRequest('/api/admin/wallet/settings', localStorage.getItem('admin_token'), {
+      const res = await backendRequest('/api/admin/wallet/settings', adminToken, {
         method: 'PUT',
         body: JSON.stringify(data.settings)
       });
@@ -100,7 +105,12 @@ export default function WalletTab() {
         </button>
       </div>
 
-      {loading ? <p>Memuat data...</p> : (
+      {loading ? <p>Memuat data...</p> : loadError && activeSubTab === 'platform' ? (
+        <div role="alert">
+          <p>{loadError}</p>
+          <button type="button" onClick={fetchWalletData}>Muat ulang dompet</button>
+        </div>
+      ) : (
         activeSubTab === 'platform' ? (
           <div>
             <div style={{ display: 'flex', gap: '20px', marginBottom: '2rem' }}>
@@ -239,8 +249,8 @@ export default function WalletTab() {
             <div style={{ padding: '1rem', background: '#fff', border: '1px solid #e0e0e0', borderRadius: '8px', marginBottom: '1rem' }}>
               <div style={{ fontWeight: 600, marginBottom: '0.5rem' }}>Status Integrasi</div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#10b981' }}></span>
-                <span>Active (Payment Key terhubung)</span>
+                <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#94a3b8' }}></span>
+                <span>Status koneksi tidak diperiksa di sini.</span>
               </div>
             </div>
             <a href="/admin/payment_key" style={{ display: 'inline-block', padding: '10px 20px', background: '#40a3eb', color: '#fff', textDecoration: 'none', borderRadius: '8px', fontWeight: 600 }}>Atur Payment Key</a>

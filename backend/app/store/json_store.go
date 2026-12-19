@@ -95,7 +95,28 @@ func (s *JSONStore) persist() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, file, 0644)
+	return replaceJSONFile(s.path, file)
+}
+
+// Replace only after the complete JSON was written and flushed. A failed
+// write never truncates the last committed database.
+func replaceJSONFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".jiwalu-json-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (s *JSONStore) save() error {
@@ -138,7 +159,11 @@ func (s *JSONStore) UpdateSession(session models.Session) error {
 	for index, item := range s.data.Sessions {
 		if item.ID == session.ID {
 			s.data.Sessions[index] = session
-			return s.persist()
+			if err := s.persist(); err != nil {
+				s.data.Sessions[index] = item
+				return err
+			}
+			return nil
 		}
 	}
 	return os.ErrNotExist
@@ -569,6 +594,8 @@ func (s *JSONStore) UpsertLoginAttempt(attempt models.LoginAttempt) error {
 
 // Wallet Methods
 
+func (s *JSONStore) SupportsWallet() bool { return true }
+
 func (s *JSONStore) GetWalletSettings() models.WalletSettings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -681,8 +708,12 @@ func (s *JSONStore) CreateProject(project models.Project) error {
 		}
 	}
 
-	project.CreatedAt = time.Now()
-	project.UpdatedAt = time.Now()
+	if project.CreatedAt.IsZero() {
+		project.CreatedAt = time.Now()
+	}
+	if project.UpdatedAt.IsZero() {
+		project.UpdatedAt = project.CreatedAt
+	}
 	s.data.Projects = append(s.data.Projects, project)
 	return s.save()
 }
@@ -715,7 +746,9 @@ func (s *JSONStore) UpdateProject(project models.Project) error {
 	for i, p := range s.data.Projects {
 		if p.ID == project.ID {
 			project.CreatedAt = p.CreatedAt
-			project.UpdatedAt = time.Now()
+			if project.UpdatedAt.IsZero() || !project.UpdatedAt.After(p.UpdatedAt) {
+				project.UpdatedAt = time.Now()
+			}
 			s.data.Projects[i] = project
 			return s.save()
 		}
@@ -733,7 +766,7 @@ func (s *JSONStore) DeleteProject(id string) error {
 			return s.save()
 		}
 	}
-	return errors.New("project not found")
+	return os.ErrNotExist
 }
 
 func (s *JSONStore) ListSubscriptions() []models.Subscription {

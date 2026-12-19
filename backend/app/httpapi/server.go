@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"urbanmenphoto/backend/app/auth"
@@ -34,10 +35,13 @@ import (
 )
 
 type Server struct {
-	cfg            config.Config
-	store          store.Store
-	limiter        *rateLimiter
-	cameraProvider camera.Provider
+	cfg             config.Config
+	store           store.Store
+	limiter         *rateLimiter
+	cameraProvider  camera.Provider
+	macGPhoto       bool
+	qrFinalizeLocks [16]sync.Mutex
+	lanGallery      *lanGalleryConfig
 }
 
 type response struct {
@@ -65,11 +69,17 @@ const (
 )
 
 func NewServer(cfg config.Config, jsonStore store.Store) *Server {
+	var provider camera.Provider = camera.NewEdsdkBridgeProvider(cfg.CanonBridgeURL)
+	macGPhoto := cfg.CameraProvider == "gphoto2"
+	if macGPhoto {
+		provider = camera.NewMacGPhotoProvider()
+	}
 	return &Server{
 		cfg:            cfg,
 		store:          jsonStore,
 		limiter:        newRateLimiter(time.Minute),
-		cameraProvider: camera.NewEdsdkBridgeProvider(cfg.CanonBridgeURL),
+		cameraProvider: provider,
+		macGPhoto:      macGPhoto,
 	}
 }
 
@@ -92,6 +102,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/dslr/cameras", s.handleDSLRCameras)
 	mux.HandleFunc("/api/dslr/capture", s.handleDSLRCapture)
 	mux.HandleFunc("/api/dslr/liveview", s.handleDSLRLiveView)
+	mux.HandleFunc("/api/dslr/focus-preview", s.handleMacFocusPreview)
 	mux.HandleFunc("/api/admin/auth/login", s.handleAdminLogin)
 	mux.HandleFunc("/api/admin/auth/login/verify-otp", s.handleAdminVerifyOTP)
 	mux.HandleFunc("/api/admin/auth/2fa/toggle", s.handleAdminToggle2FA)
@@ -137,7 +148,6 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/admin/frames_gif/upload", s.handleAdminFrameGifUpload)
 	mux.HandleFunc("/api/admin/frames_gif/", s.handleAdminFrameGifByID)
 
-
 	mux.HandleFunc("/files/", s.handleFiles)
 
 	return s.withCORS(mux)
@@ -147,14 +157,18 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.setSecurityHeaders(w)
 		origin := r.Header.Get("origin")
-		if s.allowedOrigin(origin) {
+		allowed := s.allowedOrigin(origin)
+		w.Header().Add("vary", "Origin")
+		if allowed {
 			w.Header().Set("access-control-allow-origin", origin)
-			w.Header().Set("vary", "Origin")
 		}
 		w.Header().Set("access-control-allow-methods", "GET,POST,PATCH,PUT,DELETE,OPTIONS")
 		w.Header().Set("access-control-allow-headers", "content-type,x-admin-key,authorization,x-session-token")
-		if strings.EqualFold(r.Header.Get("access-control-request-private-network"), "true") {
-			w.Header().Set("access-control-allow-private-network", "true")
+		if r.Method == http.MethodOptions {
+			w.Header().Add("vary", "Access-Control-Request-Private-Network")
+			if allowed && strings.EqualFold(r.Header.Get("access-control-request-private-network"), "true") {
+				w.Header().Set("access-control-allow-private-network", "true")
+			}
 		}
 
 		if r.Method == http.MethodOptions {
@@ -180,17 +194,27 @@ func (s *Server) setSecurityHeaders(w http.ResponseWriter) {
 
 func (s *Server) allowedOrigin(origin string) bool {
 	if origin == "" {
+		return false
+	}
+	// An explicit deployment allowlist overrides all defaults.
+	if len(s.cfg.AllowedOrigins) > 0 {
+		for _, allowed := range s.cfg.AllowedOrigins {
+			if origin == allowed {
+				return true
+			}
+		}
+		return false
+	}
+	// Exact bundled origins for the current Tauri v2 configuration.
+	if origin == "http://tauri.localhost" || origin == "tauri://localhost" {
 		return true
 	}
-	if len(s.cfg.AllowedOrigins) == 0 {
-		return strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:")
+	parts := strings.Split(origin, ":")
+	if len(parts) != 3 || parts[0] != "http" || (parts[1] != "//localhost" && parts[1] != "//127.0.0.1") {
+		return false
 	}
-	for _, allowed := range s.cfg.AllowedOrigins {
-		if origin == allowed {
-			return true
-		}
-	}
-	return false
+	port, err := strconv.ParseUint(parts[2], 10, 16)
+	return err == nil && port > 0 && strconv.FormatUint(port, 10) == parts[2]
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -265,8 +289,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, response{Data: map[string]any{
-		"ok":      true,
-		"service": "urbanmenphoto-go-backend",
+		"ok":               true,
+		"service":          "urbanmenphoto-go-backend",
+		"galleryVersion":   2,
+		"lanGalleryOrigin": s.lanGalleryOrigin(),
 	}})
 }
 
@@ -331,6 +357,14 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if body.ID != "" && !validSlug(body.ID, 128) {
+		writeError(w, http.StatusBadRequest, "Session ID is invalid.")
+		return
+	}
+	if body.Status != "" && body.Status != "created" {
+		writeError(w, http.StatusBadRequest, "The backend controls session status.")
+		return
+	}
 	session, customerToken := s.newSession(body)
 	if err := s.store.InsertSession(session); err != nil {
 		s.recordMonitoringError(r, "save_photo", session.ID, "Failed to save session.", map[string]any{"error": err.Error()})
@@ -393,16 +427,7 @@ func (s *Server) handleGalleryByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, response{Data: models.Gallery{
-		SessionID:     session.ID,
-		Status:        session.Status,
-		FinalImage:    session.FinalImage,
-		AnimatedImage: session.AnimatedImage,
-		Images:        session.Images,
-		DownloadURL:   session.DownloadURL,
-		ExpiresAt:     session.ExpiresAt,
-		Expired:       expired,
-	}})
+	writeJSON(w, http.StatusOK, response{Data: galleryPayload(session, s.cfg.PublicBaseURL)})
 }
 
 func (s *Server) handleAdminSessions(w http.ResponseWriter, r *http.Request) {
@@ -615,14 +640,14 @@ func (s *Server) handleAdminVerifyOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(body.Email))
-	
+
 	if !s.store.VerifyLoginOTP(email, body.OTP) {
 		s.recordFailedLogin(email)
 		s.audit(r, nil, "admin.login.2fa_failed", "admin", false)
 		writeError(w, http.StatusUnauthorized, "Kode OTP salah atau sudah kadaluarsa.")
 		return
 	}
-	
+
 	s.store.DeleteLoginOTP(email)
 	s.clearLoginAttempt(email)
 
@@ -677,7 +702,7 @@ func (s *Server) handleAdminToggle2FA(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Gagal mengubah status 2FA.")
 		return
 	}
-	
+
 	action := "admin.2fa.disabled"
 	if body.Enabled {
 		action = "admin.2fa.enabled"
@@ -1016,7 +1041,7 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	
+
 	// Process Voucher if provided
 	var voucherID *string
 	var appliedVoucher *models.Voucher
@@ -1067,13 +1092,18 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
 		if discountAmount > originalAmount {
 			discountAmount = originalAmount
 		}
-		
+
 		finalAmount = originalAmount - discountAmount
 		voucherID = &appliedVoucher.ID
 	}
-	provider := body.Provider
+	provider := strings.ToLower(strings.TrimSpace(body.Provider))
 	if provider == "" {
 		provider = "midtrans"
+	}
+	if provider == "qris-simulation" && (!s.cfg.AllowPaymentSimulation ||
+		strings.EqualFold(strings.TrimSpace(s.cfg.MidtransEnvironment), "production")) {
+		writeError(w, http.StatusForbidden, "Payment simulation is disabled on this backend.")
+		return
 	}
 	if !validSlug(provider, 32) {
 		writeError(w, http.StatusBadRequest, "provider is invalid.")
@@ -1110,7 +1140,7 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
 	} else if provider == "qris-simulation" {
 		payment.Status = "paid"
 	}
-	
+
 	if provider == "midtrans" {
 		snapToken, checkoutURL, err := s.createMidtransSnap(r, payment, session)
 		if err != nil {
@@ -1156,7 +1186,7 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Failed to save payment.")
 		return
 	}
-	
+
 	// Increment used count
 	if appliedVoucher != nil {
 		appliedVoucher.UsedCount++
@@ -1179,7 +1209,7 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if payment.Status == "paid" {
-		if session, ok := s.store.FindSession(payment.SessionID); ok {
+		if session, ok := s.store.FindSession(payment.SessionID); ok && session.Status != "finalized" && session.Status != "expired" {
 			session.Status = "paid"
 			session.UpdatedAt = now
 			_ = s.store.UpdateSession(session)
@@ -1203,15 +1233,8 @@ func (s *Server) handlePaymentByID(w http.ResponseWriter, r *http.Request) {
 	paymentID, action := pathIDAndAction(r.URL.Path, "/api/payments/")
 
 	switch {
-	case r.Method == http.MethodGet && action == "":
-		payment, ok := s.store.FindPayment(paymentID)
-		if !ok {
-			writeError(w, http.StatusNotFound, "Payment not found.")
-			return
-		}
-		writeJSON(w, http.StatusOK, response{Data: payment})
-	case r.Method == http.MethodPost && action == "confirm":
-		s.confirmPayment(w, r, paymentID)
+	case (r.Method == http.MethodGet && action == "") || (r.Method == http.MethodPost && action == "confirm"):
+		s.writeCustomerPayment(w, r, paymentID)
 	case r.Method == http.MethodPost && action == "webhook":
 		s.handlePaymentWebhook(w, r, paymentID)
 	default:
@@ -1388,6 +1411,13 @@ func (s *Server) finalizeSession(w http.ResponseWriter, r *http.Request, session
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if body.QRDeliveryID != "" || body.LiveImage != "" {
+		s.finalizeQRResult(w, r, sessionID, body)
+		return
+	}
+	mutex := s.qrFinalizeLock(sessionID)
+	mutex.Lock()
+	defer mutex.Unlock()
 	if err := validateContact(body.Email, body.Phone); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1406,11 +1436,32 @@ func (s *Server) finalizeSession(w http.ResponseWriter, r *http.Request, session
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
+	if qrSessionBatch(session) != "" {
+		writeError(w, http.StatusConflict, "This QR gallery is already finalized.")
+		return
+	}
 	beforeSession := session
 
+	if !time.Now().Before(session.ExpiresAt) {
+		writeError(w, http.StatusGone, "Session has expired.")
+		return
+	}
+	if !validSlug(session.ID, 128) {
+		writeError(w, http.StatusBadRequest, "Session ID is invalid.")
+		return
+	}
+	// A retry gets independent filenames. Previously published gallery files
+	// are untouched even if a new upload or metadata commit fails.
+	batch := newID()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.RemoveAll(filepath.Join(s.cfg.StorageDir, "sessions", session.ID, batch))
+		}
+	}()
 	imageURLs := make([]string, 0, len(body.Images)+1)
 	if body.FinalImage != "" {
-		image, err := s.saveDataURL(session.ID, body.FinalImage, "final-digital")
+		image, err := s.saveDataURL(session.ID, body.FinalImage, filepath.Join(batch, "final-digital"))
 		if err != nil {
 			log.Printf("skip invalid final image for session %s: %v", session.ID, err)
 		} else {
@@ -1419,7 +1470,7 @@ func (s *Server) finalizeSession(w http.ResponseWriter, r *http.Request, session
 		}
 	}
 	if body.PrintImage != "" {
-		image, err := s.saveDataURL(session.ID, body.PrintImage, "final-print")
+		image, err := s.saveDataURL(session.ID, body.PrintImage, filepath.Join(batch, "final-print"))
 		if err != nil {
 			log.Printf("skip invalid print image for session %s: %v", session.ID, err)
 		} else {
@@ -1430,7 +1481,7 @@ func (s *Server) finalizeSession(w http.ResponseWriter, r *http.Request, session
 		session.PrintImage = session.FinalImage
 	}
 	if body.AnimatedImage != "" {
-		image, err := s.saveAnimatedDataURL(session.ID, body.AnimatedImage, "featured-video")
+		image, err := s.saveAnimatedDataURL(session.ID, body.AnimatedImage, filepath.Join(batch, "featured-video"))
 		if err != nil {
 			log.Printf("skip invalid animated image for session %s: %v", session.ID, err)
 		} else {
@@ -1440,7 +1491,7 @@ func (s *Server) finalizeSession(w http.ResponseWriter, r *http.Request, session
 	}
 
 	for index, rawImage := range body.Images {
-		image, err := s.saveDataURL(session.ID, rawImage, "image-"+itoa(index+1))
+		image, err := s.saveDataURL(session.ID, rawImage, filepath.Join(batch, "image-"+itoa(index+1)))
 		if err != nil {
 			log.Printf("skip invalid gallery image for session %s index %d: %v", session.ID, index, err)
 			continue
@@ -1474,6 +1525,7 @@ func (s *Server) finalizeSession(w http.ResponseWriter, r *http.Request, session
 		writeError(w, http.StatusInternalServerError, "Failed to update session.")
 		return
 	}
+	committed = true
 	s.auditWithMetadata(r, nil, "customer.session.finalize", session.ID, true, map[string]any{
 		"before": map[string]any{
 			"status":    beforeSession.Status,
@@ -1528,8 +1580,9 @@ func (s *Server) patchSession(w http.ResponseWriter, r *http.Request, sessionID 
 	session.LayoutID = firstString(body.LayoutID, session.LayoutID)
 	session.PaperSize = firstString(body.PaperSize, session.PaperSize)
 	session.FrameID = firstString(body.FrameID, session.FrameID)
-	if body.Status != nil && *body.Status != "" {
-		session.Status = *body.Status
+	if body.Status != nil && *body.Status != "" && *body.Status != session.Status {
+		writeError(w, http.StatusBadRequest, "The backend controls session status.")
+		return
 	}
 	session.UpdatedAt = time.Now()
 
@@ -1764,18 +1817,9 @@ func (s *Server) sendEmail(recipient string, subject string, text string) error 
 	return smtp.SendMail(host+":"+port, auth, envelopeFrom, []string{recipient}, []byte(message))
 }
 
-func (s *Server) confirmPayment(w http.ResponseWriter, r *http.Request, paymentID string) {
-	if !s.allowRequest(r, "payment-confirm", 30) {
-		writeError(w, http.StatusTooManyRequests, "Too many payment confirmation requests. Please wait before trying again.")
-		return
-	}
-
-	var body models.PaymentWebhookRequest
-	if err := readJSON(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
+// A customer may check their own persisted status, but only an authenticated
+// provider notification (or the explicit server-side dummy mode) can settle it.
+func (s *Server) writeCustomerPayment(w http.ResponseWriter, r *http.Request, paymentID string) {
 	payment, ok := s.store.FindPayment(paymentID)
 	if !ok {
 		writeError(w, http.StatusNotFound, "Payment not found.")
@@ -1786,76 +1830,14 @@ func (s *Server) confirmPayment(w http.ResponseWriter, r *http.Request, paymentI
 		writeError(w, http.StatusNotFound, "Session not found.")
 		return
 	}
+	if session.CustomerTokenHash == "" {
+		writeError(w, http.StatusUnauthorized, "Customer session credentials are required.")
+		return
+	}
 	if err := requireCustomerSession(r, session); err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	if body.OrderID != "" && body.OrderID != payment.ID {
-		writeError(w, http.StatusBadRequest, "order_id does not match payment.")
-		return
-	}
-
-	status := body.Status
-	if status == "" {
-		status = normalizeMidtransPaymentStatus(body)
-	}
-	if !validPaymentStatus(status) {
-		writeError(w, http.StatusBadRequest, "payment status is invalid.")
-		return
-	}
-
-	statusBefore := payment.Status
-	payment.Status = status
-	if body.TransactionID != "" {
-		payment.ProviderRef = &body.TransactionID
-	}
-	payment.UpdatedAt = time.Now()
-
-	if err := s.store.UpdatePayment(payment); err != nil {
-		s.recordMonitoringError(r, "payment", payment.ID, "Failed to confirm payment.", map[string]any{
-			"error":        err.Error(),
-			"statusBefore": statusBefore,
-			"statusAfter":  payment.Status,
-		})
-		writeError(w, http.StatusInternalServerError, "Failed to update payment.")
-		return
-	}
-	if err := s.insertPaymentLog(r, "payment.customer_confirm", payment, &statusBefore, map[string]any{
-		"paymentId":         payment.ID,
-		"sessionId":         payment.SessionID,
-		"status":            status,
-		"orderId":           body.OrderID,
-		"transactionStatus": body.TransactionStatus,
-		"fraudStatus":       body.FraudStatus,
-		"statusCode":        body.StatusCode,
-		"grossAmount":       body.GrossAmount,
-		"paymentType":       body.PaymentType,
-		"transactionId":     body.TransactionID,
-	}); err != nil {
-		s.recordMonitoringError(r, "payment", payment.ID, "Failed to save payment confirmation log.", map[string]any{
-			"error":        err.Error(),
-			"statusBefore": statusBefore,
-			"statusAfter":  payment.Status,
-		})
-		writeError(w, http.StatusInternalServerError, "Failed to save payment log.")
-		return
-	}
-
-	if status == "paid" || status == "success" {
-		session.Status = "paid"
-		session.UpdatedAt = time.Now()
-		_ = s.store.UpdateSession(session)
-	}
-	s.auditWithMetadata(r, nil, "payment.customer_confirm", payment.ID, true, map[string]any{
-		"payment": map[string]any{
-			"id":           payment.ID,
-			"sessionId":    payment.SessionID,
-			"provider":     payment.Provider,
-			"statusBefore": statusBefore,
-			"statusAfter":  payment.Status,
-		},
-	})
-
 	writeJSON(w, http.StatusOK, response{Data: payment})
 }
 
@@ -1940,7 +1922,7 @@ func (s *Server) handlePaymentWebhook(w http.ResponseWriter, r *http.Request, pa
 	}
 
 	if status == "paid" || status == "success" {
-		if session, ok := s.store.FindSession(payment.SessionID); ok {
+		if session, ok := s.store.FindSession(payment.SessionID); ok && session.Status != "finalized" && session.Status != "expired" {
 			session.Status = "paid"
 			session.UpdatedAt = time.Now()
 			_ = s.store.UpdateSession(session)
@@ -2180,10 +2162,21 @@ func (s *Server) serveKioskFrontend(w http.ResponseWriter, r *http.Request) bool
 		return false
 	}
 
-	relativePath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-	if relativePath == "." || relativePath == "" {
+	serveIndex := func() bool {
+		// Only the same-origin kiosk document needs access to the webcam. API
+		// responses and other resources keep the default restrictive policy.
+		w.Header().Set("permissions-policy", "camera=(self), microphone=(), geolocation=()")
+		if s.macGPhoto {
+			// Only this opt-in kiosk document displays in-memory preview JPEGs.
+			policy := w.Header().Get("content-security-policy")
+			w.Header().Set("content-security-policy", strings.Replace(policy, "img-src 'self' data:;", "img-src 'self' data: blob:;", 1))
+		}
 		http.ServeFile(w, r, indexPath)
 		return true
+	}
+	relativePath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
+	if relativePath == "." || relativePath == "" {
+		return serveIndex()
 	}
 	if strings.HasPrefix(relativePath, "..") {
 		writeError(w, http.StatusBadRequest, "Invalid file path.")
@@ -2196,8 +2189,7 @@ func (s *Server) serveKioskFrontend(w http.ResponseWriter, r *http.Request) bool
 	}
 
 	// SPA routes such as /admin and /gallery/:id must load the Vite entrypoint.
-	http.ServeFile(w, r, indexPath)
-	return true
+	return serveIndex()
 }
 
 func (s *Server) upsertFrame(w http.ResponseWriter, r *http.Request, frameID string, actorID *string) {
@@ -2219,6 +2211,10 @@ func (s *Server) upsertFrame(w http.ResponseWriter, r *http.Request, frameID str
 	id := frameID
 	if id == "" {
 		id = body.ID
+	}
+	if err := s.framePhotoChange(&body, id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if id == "" {
 		id = "frame-" + shortCode()
@@ -2603,16 +2599,14 @@ func (s *Server) saveAnimatedDataURL(sessionID string, dataURL string, fileStem 
 }
 
 func (s *Server) saveDecodedImage(sessionID string, fileStem string, decoded imageData) (models.StoredImage, error) {
-	sessionDir := filepath.Join(s.cfg.StorageDir, "sessions", sessionID)
-	if err := os.MkdirAll(sessionDir, 0755); err != nil {
-		return models.StoredImage{}, err
-	}
-
 	fileName := fileStem + "." + decoded.Ext
 	key := filepath.Join("sessions", sessionID, fileName)
 	filePath := filepath.Join(s.cfg.StorageDir, key)
-
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return models.StoredImage{}, err
+	}
 	if err := os.WriteFile(filePath, decoded.Bytes, 0644); err != nil {
+		_ = os.Remove(filePath)
 		return models.StoredImage{}, err
 	}
 
@@ -3201,7 +3195,34 @@ func (s *Server) recordMonitoringError(r *http.Request, category string, resourc
 
 // Wallet Handlers
 
+func (s *Server) requireOwnerAccess(w http.ResponseWriter, r *http.Request) bool {
+	admin, err := s.requireAdmin(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return false
+	}
+	if admin.Role != "owner" {
+		writeError(w, http.StatusForbidden, "Owner admin role is required.")
+		return false
+	}
+	return true
+}
+
+func (s *Server) requireWalletAccess(w http.ResponseWriter, r *http.Request) bool {
+	if !s.requireOwnerAccess(w, r) {
+		return false
+	}
+	if !s.store.SupportsWallet() {
+		writeError(w, http.StatusNotImplemented, "Wallet and payout requests are not supported by the active storage backend.")
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleAdminWallet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWalletAccess(w, r) {
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
@@ -3235,6 +3256,9 @@ func (s *Server) handleAdminWallet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminWalletSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWalletAccess(w, r) {
+		return
+	}
 	if r.Method != http.MethodPut {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
@@ -3248,18 +3272,21 @@ func (s *Server) handleAdminWalletSettings(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "Failed to save settings")
 		return
 	}
-	
+
 	_ = s.store.InsertAuditLog(models.AuditLog{
 		ID:        fmt.Sprintf("%d", time.Now().UnixNano()),
 		Action:    "UPDATE_WALLET_SETTINGS",
 		Success:   true,
 		CreatedAt: time.Now(),
 	})
-	
+
 	writeJSON(w, http.StatusOK, response{Data: settings})
 }
 
 func (s *Server) handleAdminWalletWithdraw(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWalletAccess(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
@@ -3292,14 +3319,14 @@ func (s *Server) handleAdminWalletWithdraw(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	balance := totalEarnings - totalWithdrawn
-	
+
 	if req.Amount > balance {
 		writeError(w, http.StatusBadRequest, "Saldo tidak mencukupi")
 		return
 	}
 
 	withdrawal := models.Withdrawal{
-		ID:        "WD-" + fmt.Sprintf("%d", time.Now().UnixNano())[:8],
+		ID:        "WD-" + newID(),
 		Amount:    req.Amount,
 		Fee:       0,
 		Status:    "pending",
@@ -3311,62 +3338,79 @@ func (s *Server) handleAdminWalletWithdraw(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "Gagal memproses penarikan")
 		return
 	}
-	
+
 	_ = s.store.InsertAuditLog(models.AuditLog{
 		ID:        fmt.Sprintf("%d", time.Now().UnixNano()),
 		Action:    "CREATE_WITHDRAWAL",
 		Success:   true,
 		CreatedAt: time.Now(),
 	})
-	
+
 	writeJSON(w, http.StatusCreated, response{Data: withdrawal})
 }
 
 // Restored Handlers
 
 func (s *Server) handleAdminFrameUpload(w http.ResponseWriter, r *http.Request) {
+	s.handleAdminImageUpload(w, r, r.URL.Query().Get("purpose") == "photo-frame")
+}
+
+func (s *Server) handleAdminImageUpload(w http.ResponseWriter, r *http.Request, framePhoto bool) {
+	if !s.requireOwnerAccess(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
-	if err := r.ParseMultipartForm(10 << 20); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxFrameUploadBytes+(64<<10))
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "File too large or invalid form")
 		return
 	}
-
-	file, header, err := r.FormFile("file")
+	defer r.MultipartForm.RemoveAll()
+	file, _, err := r.FormFile("file")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "Missing 'file' field")
 		return
 	}
 	defer file.Close()
 
-	ext := filepath.Ext(header.Filename)
-	if ext == "" {
-		ext = ".png"
+	data, err := io.ReadAll(io.LimitReader(file, maxFrameUploadBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxFrameUploadBytes {
+		writeError(w, http.StatusBadRequest, "Image is empty, too large, or could not be read.")
+		return
 	}
-	filename := fmt.Sprintf("%d%s", time.Now().UnixNano(), ext)
-	
+	exts := map[string]string{
+		"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif",
+	}
+	ext, supported := exts[detectImageMIME(data)]
+	if !supported {
+		writeError(w, http.StatusBadRequest, "Upload a PNG, JPEG, WebP or GIF image.")
+		return
+	}
+
+	if framePhoto {
+		if err := verifyFramePhotoBytes(data); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
 	framesDir := filepath.Join(s.cfg.StorageDir, "frames")
 	if err := os.MkdirAll(framesDir, 0755); err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not create directory")
 		return
 	}
-	
+
+	filename := newID() + ext
 	destPath := filepath.Join(framesDir, filename)
-	destFile, err := os.Create(destPath)
-	if err != nil {
+	if err := os.WriteFile(destPath, data, 0644); err != nil {
+		_ = os.Remove(destPath)
 		writeError(w, http.StatusInternalServerError, "Could not save file")
 		return
 	}
-	defer destFile.Close()
-
-	if _, err := io.Copy(destFile, file); err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not write file")
-		return
-	}
-
 	fileURL := s.cfg.PublicBaseURL + "/files/frames/" + filename
 	writeJSON(w, http.StatusOK, response{Data: map[string]string{"url": fileURL}})
 }
@@ -3374,15 +3418,28 @@ func (s *Server) handleAdminFrameUpload(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminFilters(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, response{Data: s.store.ListFilters()})
+		filters := []models.Filter{}
+		for _, filter := range s.store.ListFilters() {
+			if filter.Active {
+				filters = append(filters, filter)
+			}
+		}
+		writeJSON(w, http.StatusOK, response{Data: filters})
 	case http.MethodPost:
+		if !s.requireOwnerAccess(w, r) {
+			return
+		}
 		var filter models.Filter
 		if err := json.NewDecoder(r.Body).Decode(&filter); err != nil {
 			writeError(w, http.StatusBadRequest, "Invalid JSON payload")
 			return
 		}
-		filter.CreatedAt = time.Now()
-		filter.UpdatedAt = time.Now()
+		if filter.ID == "" {
+			filter.ID = newID()
+		}
+		now := time.Now()
+		filter.CreatedAt = now
+		filter.UpdatedAt = now
 		if err := s.store.UpsertFilter(filter); err != nil {
 			writeError(w, http.StatusInternalServerError, "Failed to save filter")
 			return
@@ -3394,6 +3451,9 @@ func (s *Server) handleAdminFilters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminFilterByID(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOwnerAccess(w, r) {
+		return
+	}
 	filterID, _ := pathIDAndAction(r.URL.Path, "/api/admin/filters/")
 	switch r.Method {
 	case http.MethodPut:
@@ -3421,6 +3481,9 @@ func (s *Server) handleAdminFilterByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminBulkDeleteVouchers(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOwnerAccess(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed.")
 		return
@@ -3506,26 +3569,14 @@ func (s *Server) handleAdminSubscriptionByID(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleAdminPaymentKeys(w http.ResponseWriter, r *http.Request) {
-	_, err := s.requireAdmin(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, err.Error())
+	if !s.requireOwnerAccess(w, r) {
 		return
 	}
-
 	switch r.Method {
-	case http.MethodGet:
-		writeJSON(w, http.StatusOK, response{Data: s.store.GetPaymentKey()})
-	case http.MethodPut:
-		var key models.PaymentKey
-		if err := json.NewDecoder(r.Body).Decode(&key); err != nil {
-			writeError(w, http.StatusBadRequest, "Invalid request payload")
-			return
-		}
-		if err := s.store.SavePaymentKey(key); err != nil {
-			writeError(w, http.StatusInternalServerError, "Failed to save payment keys")
-			return
-		}
-		writeJSON(w, http.StatusOK, response{Data: key})
+	case http.MethodGet, http.MethodPut:
+		// Checkout and webhook handlers read deployment configuration, not this
+		// historical record. Do not expose saved secrets or pretend to rotate them.
+		writeError(w, http.StatusNotImplemented, "Manage payment gateway credentials in the backend deployment configuration.")
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 	}
@@ -3596,8 +3647,6 @@ func (s *Server) handleAdminFrameGifByID(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminFrameGifUpload(w http.ResponseWriter, r *http.Request) {
-	// Re-use handleAdminFrameUpload logic but return custom URL
-	// For simplicity, we just use the existing handleAdminFrameUpload because it uploads to the exact same storage bucket
-	s.handleAdminFrameUpload(w, r)
+	// GIF assets share local storage, not Frame Photo's print-art policy.
+	s.handleAdminImageUpload(w, r, false)
 }
-

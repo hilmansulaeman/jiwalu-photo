@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 
 	"urbanmenphoto/backend/app/models"
 )
@@ -28,15 +31,22 @@ func (s *Server) handleAdminProjects(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		p.Name = strings.TrimSpace(p.Name)
+		if p.Name == "" {
+			writeError(w, http.StatusBadRequest, "Project name is required.")
+			return
+		}
 		if p.ID == "" {
 			p.ID = newID()
 		}
+		p.CreatedAt = time.Now()
+		p.UpdatedAt = p.CreatedAt
 		if p.Settings == nil {
 			p.Settings = make(map[string]any)
 		}
 
 		if err := s.store.CreateProject(p); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeError(w, http.StatusInternalServerError, "Failed to create project.")
 			return
 		}
 
@@ -71,7 +81,11 @@ func (s *Server) handleAdminProjectByID(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if r.Method == http.MethodPatch || r.Method == http.MethodPut {
-		var updates models.Project
+		var updates struct {
+			Name     *string        `json:"name"`
+			Cover    *string        `json:"coverImage"`
+			Settings map[string]any `json:"settings"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&updates); err != nil {
 			writeError(w, http.StatusBadRequest, "Invalid request body")
 			return
@@ -83,18 +97,23 @@ func (s *Server) handleAdminProjectByID(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		if updates.Name != "" {
-			p.Name = updates.Name
+		if updates.Name != nil {
+			p.Name = strings.TrimSpace(*updates.Name)
+			if p.Name == "" {
+				writeError(w, http.StatusBadRequest, "Project name is required.")
+				return
+			}
 		}
-		if updates.Cover != "" {
-			p.Cover = updates.Cover
+		if updates.Cover != nil {
+			p.Cover = *updates.Cover
 		}
 		if updates.Settings != nil {
 			p.Settings = updates.Settings
 		}
 
+		p.UpdatedAt = time.Now()
 		if err := s.store.UpdateProject(p); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeError(w, http.StatusInternalServerError, "Failed to update project.")
 			return
 		}
 
@@ -104,7 +123,11 @@ func (s *Server) handleAdminProjectByID(w http.ResponseWriter, r *http.Request) 
 
 	if r.Method == http.MethodDelete {
 		if err := s.store.DeleteProject(id); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			if errors.Is(err, os.ErrNotExist) {
+				writeError(w, http.StatusNotFound, "Project not found.")
+			} else {
+				writeError(w, http.StatusInternalServerError, "Failed to delete project.")
+			}
 			return
 		}
 		writeJSON(w, http.StatusOK, response{Data: map[string]bool{"success": true}})
@@ -121,6 +144,14 @@ func (s *Server) handlePublicProjects(w http.ResponseWriter, r *http.Request) {
 	}
 
 	projects := s.store.ListProjects()
-	// Optionally map to a lighter struct if you want to hide settings, but we can just return it.
-	writeJSON(w, http.StatusOK, response{Data: projects})
+	type publicProject struct {
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Cover string `json:"coverImage,omitempty"`
+	}
+	options := make([]publicProject, 0, len(projects))
+	for _, project := range projects {
+		options = append(options, publicProject{ID: project.ID, Name: project.Name, Cover: project.Cover})
+	}
+	writeJSON(w, http.StatusOK, response{Data: options})
 }

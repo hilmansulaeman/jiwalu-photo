@@ -14,31 +14,33 @@ Perintah tersebut menjalankan:
 cd backend && go run ./cmd/api
 ```
 
-Default URL:
+Default API Go: port 8787. Port 8788 dipakai bridge Canon pada setup Windows, bukan API Go. Lihat juga [cara menjalankan frontend](../README.md#pengembangan-lokal-di-mac).
 
 ```text
-http://localhost:8788
+http://localhost:8787
 ```
 
 Swagger UI:
 
 ```text
-http://localhost:8788/swagger
+http://localhost:8787/swagger
 ```
 
 OpenAPI spec:
 
 ```text
-http://localhost:8788/swagger/openapi.yaml
+http://localhost:8787/swagger/openapi.yaml
 ```
 
 ## Environment
 
+Atur konfigurasi untuk lingkungan lokal sebelum menjalankan backend. Jangan menimpa konfigurasi yang sudah ada, commit nilai rahasia, atau memakai database produksi untuk percobaan lokal. Contoh berikut hanya panduan nama variabel.
+
 ```bash
-BACKEND_PORT=8788
+BACKEND_PORT=8787
 BACKEND_HOST=127.0.0.1
-PUBLIC_BASE_URL=http://localhost:8788
-ALLOWED_ORIGINS=http://localhost:5173,http://localhost:5173
+PUBLIC_BASE_URL=http://localhost:8787
+ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ADMIN_TOKEN_TTL_HOURS=12
 PAYMENT_WEBHOOK_SECRET=secret-webhook-key
 MIDTRANS_ENVIRONMENT=sandbox
@@ -100,10 +102,12 @@ Lalu payment gateway/backend caller harus mengirim:
 x-webhook-secret: dev-webhook-secret
 ```
 
+Konfirmasi dari browser hanya membaca status pembayaran yang tersimpan. Pembayaran riil tetap menunggu notifikasi gateway yang lolos autentikasi. Simulasi harus diaktifkan secara sengaja dengan `ALLOW_PAYMENT_SIMULATION=true` pada backend nonproduksi; mode produksi menolaknya. Kredensial gateway dikonfigurasi lewat pengaturan deployment, bukan dari halaman admin. Wallet dan pengajuan pencairan belum didukung oleh penyimpanan PostgreSQL.
+
 Untuk Midtrans Snap, isi `MIDTRANS_SERVER_KEY` di backend dan `VITE_MIDTRANS_CLIENT_KEY` di frontend. Pasang notification URL di dashboard Midtrans:
 
 ```text
-http://localhost:8788/api/payments/midtrans/webhook
+http://localhost:8787/api/payments/midtrans/webhook
 ```
 
 Saat production, ganti `PUBLIC_BASE_URL` dan notification URL ke domain publik backend, lalu set:
@@ -122,7 +126,7 @@ Proteksi dasar yang sudah aktif:
 - Hasil bergerak customer disimpan sebagai `animatedImage` dan menerima data URL `image/gif`, `image/jpeg`, `image/png`, atau `image/webp`.
 - Admin route wajib memakai bearer token hasil login email/password.
 - Customer session route sensitif wajib memakai `x-session-token` dari response `POST /api/sessions`.
-- CORS dibatasi via `ALLOWED_ORIGINS`.
+- Jika `ALLOWED_ORIGINS` diisi, hanya origin di daftar tersebut yang diizinkan. Untuk kiosk Tauri v2, tambahkan origin yang dipakai: `http://tauri.localhost` (Windows) atau `tauri://localhost` (macOS/Linux). Tanpa daftar kustom, default hanya mengizinkan origin kiosk tersebut dan server dev HTTP di loopback dengan port.
 - Security headers aktif.
 - Admin token disimpan sebagai SHA-256 hash, bukan token mentah.
 - Customer session token disimpan sebagai SHA-256 hash, bukan token mentah.
@@ -154,11 +158,13 @@ Lalu jalankan backend:
 go run ./cmd/api
 ```
 
-Schema akan dibuat otomatis dari:
+Startup PostgreSQL menjalankan SQL bawaan dari [folder migrations](migrations/) secara berurutan (001–005). Migrasi dan catatannya ditulis dalam satu transaksi; restart melewati migrasi yang sudah tercatat. Untuk database lama yang pernah dimigrasikan manual, SQL yang sudah ada akan diperiksa kembali saat pertama memakai versi ini. Sebelum memakai versi baru dengan database produksi, buat cadangan dan uji pada salinan terlebih dahulu.
 
-```text
-backend/migrations/001_initial_schema.sql
-```
+## Canon EOS 1200D via USB di Mac
+
+Dengan gPhoto2 Homebrew tersedia, jalankan backend kiosk **lokal saja** dengan `BOOTH_CAMERA_PROVIDER=gphoto2`, `BACKEND_HOST=127.0.0.1`, dan `PUBLIC_BASE_URL=http://127.0.0.1:<port>` sesuai port backend. Default tetap CanonBridge (Windows), dan mode Webcams tetap terpisah. Pilih **Canon EOS 1200D (USB Mac)** di Device Setup. Sambungkan hanya satu kamera PTP dan atur format JPEG pada kamera. Live preview USB berkelanjutan dimulai setelah pelanggan masuk sesi sah dan memilih Canon, atau setelah owner menekan **Mulai live preview** di pengaturan kiosk Admin. Device Setup hanya mendaftar kamera. Satu sesi gPhoto mengalirkan frame sensor JPEG dalam memori (bukan pengambilan foto atau rekam video ke kartu). Sesi diotorisasi ulang setelah maksimal sepuluh menit, hanya jika tampilan masih aktif. Di booth Canon USB, tombol **Foto** (lensa pada AF) menutup sementara live, meminta autofocus, lalu menyimpan satu JPEG sensor baru jika perintah diterima dan frame baru berhasil tampil. Canon tidak mengonfirmasi fokus terkunci; cek ketajaman pada hasil. Saat live aktif, booth menilai detail area tengah secara lokal dan dapat meminta fokus ketika tampilan baru sudah stabil atau menjadi buram. Pemeriksaan otomatis tidak mengambil atau menyimpan foto, berhenti jika tab tidak aktif, dan tidak meminta fokus terus-menerus. Jika frame yang sedang tampil cukup jelas setelah permintaan fokus terakhir, Foto dapat langsung menyimpan frame itu. Jika gagal tidak ada pose baru. **Foto tanpa AF** menyimpan JPEG live yang sedang tampil tanpa menggerakkan fokus. Kedua opsi tidak memakai shutter dan resolusinya lebih rendah dari foto DSLR. Live berhenti jika pengguna menekan Stop, menyembunyikan tab, keluar, atau koneksi terputus. Kembali ke tab tidak menyalakan kamera lagi. Uji shutter asli tetap terpisah di Admin dan tidak mencoba ulang otomatis jika kamera sibuk.
+
+Tombol foto hanya untuk owner yang sudah login atau sesi booth aktif yang sudah dibayar/simulasi, dan hanya dari halaman kiosk pada origin loopback yang sama. Foto tes dikirim langsung ke browser, bukan disimpan di server atau diunggah ke Supabase. gPhoto menggunakan `--keep` untuk mempertahankan salinan di kamera bila ada.
 
 ## Endpoints
 
@@ -223,8 +229,4 @@ File foto sementara:
 backend/storage/sessions/:sessionId
 ```
 
-Ini sengaja untuk pondasi lokal dulu. Saat database production siap, layer `backend/internal/store` bisa diganti ke PostgreSQL. Draft schema PostgreSQL tersedia di:
-
-```text
-backend/migrations/001_initial_schema.sql
-```
+Jika `DATABASE_URL` kosong, backend memakai JSON lokal; jika nilainya diisi, backend memilih PostgreSQL. Implementasinya ada di [app/store](app/store/). Untuk deploy, ikuti [panduan kiosk](../docs/DEPLOYMENT.md) dan simpan data runtime di luar direktori yang disajikan ke web.

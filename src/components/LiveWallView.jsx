@@ -196,7 +196,7 @@ export default function LiveWallView({ orderDetails, upsellDetails, capturedPhot
           body: JSON.stringify(finalizePayload),
         });
       } catch (finalizeErr) {
-        if (!finalizePayload.animatedImage) {
+        if (finalizeErr.status !== 413 || !finalizePayload.animatedImage) {
           throw finalizeErr;
         }
         console.warn('Backend finalize with GIF failed; retrying static images only.', finalizeErr);
@@ -338,6 +338,7 @@ export default function LiveWallView({ orderDetails, upsellDetails, capturedPhot
             printImages.push(originalImages[0]);
           }
           animatedImage = await createAnimatedGIF(capturedPhotos);
+          if (!active) return;
           if (decodedDataUrlSize(animatedImage) > MAX_BACKEND_IMAGE_BYTES) {
             console.warn('Animated GIF is too large for backend upload; keeping static gallery images.');
             animatedImage = '';
@@ -393,6 +394,7 @@ export default function LiveWallView({ orderDetails, upsellDetails, capturedPhot
                 optimizeDataUrlsForBackend(printImages, { maxWidth: 1400, maxHeight: 2200, quality: 0.84 }),
                 optimizeDataUrlsForBackend(originalImages, { maxWidth: 1280, maxHeight: 1280, quality: 0.8 }),
               ]);
+              if (!active) return;
               const galleryImages = compactDataUrls([
                 ...backendFinalImages,
                 ...backendPrintImages.filter((image, index) => image && image !== backendFinalImages[index]),

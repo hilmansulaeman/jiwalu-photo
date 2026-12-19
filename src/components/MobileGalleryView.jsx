@@ -8,7 +8,7 @@ const ABSOLUTE_URL_PATTERN = /^[a-z][a-z\d+\-.]*:/i;
 const DATA_URL_PATTERN = /^data:/i;
 
 const normalizeGalleryAssetUrl = (rawUrl, sessionId = '') => {
-  const value = String(rawUrl || '').trim();
+  const value = typeof rawUrl === 'string' ? rawUrl.trim() : '';
   if (!value) return '';
   if (DATA_URL_PATTERN.test(value) || ABSOLUTE_URL_PATTERN.test(value)) return value;
 
@@ -35,7 +35,7 @@ const normalizeGalleryPayload = (payload, fallbackSessionId = '') => {
     payload.animatedImage?.url,
     payload.finalImage?.url,
     payload.printImage?.url,
-    ...(payload.images || []),
+    ...(Array.isArray(payload.images) ? payload.images : []),
   ]
     .map((url) => normalizeGalleryAssetUrl(url, resolvedSessionId))
     .filter(Boolean);
@@ -107,73 +107,71 @@ export default function MobileGalleryView({ sessionId }) {
   const [error, setError] = useState(null);
   const [selectedVideo, setSelectedVideo] = useState(null);
 
+  const [loadAttempt, setLoadAttempt] = useState(0);
+
   useEffect(() => {
-    const readCachedGallery = (id) => {
+    let active = true;
+    setSessionData(null);
+    setSelectedVideo(null);
+    setError(null);
+    setLoading(true);
+
+    const readCachedGallery = id => {
       if (!id) return null;
-      const storedSession = window.localStorage.getItem(`potobox_gallery_${id}`);
-      return storedSession ? JSON.parse(storedSession) : null;
+      try {
+        const storedSession = window.localStorage.getItem(`potobox_gallery_${id}`);
+        return normalizeGalleryPayload(storedSession ? JSON.parse(storedSession) : null, id);
+      } catch {
+        // A malformed cache must not hide the error or block recovery aliases.
+        return null;
+      }
     };
 
     const findCachedGallery = () => {
       const direct = readCachedGallery(sessionId);
-      if (direct) return direct;
-
-      const recovery = getRecoveryHistory().find((item) => (
-        item?.backendSessionId === sessionId ||
-        item?.id === sessionId ||
-        item?.localGalleryId === sessionId
+      if (direct?.images?.length) return direct;
+      const recovery = getRecoveryHistory().find(item => (
+        item.backendSessionId === sessionId || item.id === sessionId || item.localGalleryId === sessionId
       ));
       if (!recovery) return null;
-
-      const cached = readCachedGallery(recovery.backendSessionId) ||
-        readCachedGallery(recovery.localGalleryId) ||
-        readCachedGallery(recovery.id);
-      if (!cached) return null;
-
-      return {
+      const cached = [recovery.backendSessionId, recovery.localGalleryId, recovery.id]
+        .map(readCachedGallery)
+        .find(item => item?.images?.length);
+      return cached ? {
         ...cached,
         id: sessionId,
-          backendSessionId: recovery.backendSessionId || sessionId,
-          localGalleryId: recovery.localGalleryId || cached.localGalleryId,
-        };
-      };
+        backendSessionId: recovery.backendSessionId || sessionId,
+        localGalleryId: recovery.localGalleryId || cached.localGalleryId,
+      } : null;
+    };
 
     async function fetchGallery() {
-      if (sessionId?.startsWith('local-')) {
-        try {
-          const cached = normalizeGalleryPayload(readCachedGallery(sessionId), sessionId);
-          if (!cached) throw new Error('Galeri lokal tidak ditemukan. Selesaikan sesi foto dulu di browser yang sama.');
-          setSessionData(cached);
-        } catch (err) {
-          console.error('Error fetching local gallery:', err);
-          setError(err.message || 'Gagal memuat galeri lokal.');
-        } finally {
-          setLoading(false);
-        }
-        return;
-      }
-
       try {
+        if (sessionId?.startsWith('local-')) {
+          const cached = findCachedGallery();
+          if (!cached) throw new Error('Galeri lokal tidak ditemukan. Buka di browser yang sama dengan sesi foto.');
+          if (active) setSessionData(cached);
+          return;
+        }
         const data = await backendRequest(`/api/galleries/${sessionId}`);
         if (!data) throw new Error('Sesi foto tidak ditemukan.');
-
-        setSessionData(normalizeGalleryPayload(data, sessionId));
+        if (active) setSessionData(normalizeGalleryPayload(data, sessionId));
       } catch (err) {
-        console.error('Error fetching gallery:', err);
-        const cached = normalizeGalleryPayload(findCachedGallery(), sessionId);
+        if (!active) return;
+        const cached = findCachedGallery();
         if (cached?.images?.length) {
           setSessionData(cached);
-          setError(null);
         } else {
           setError(err.message || 'Gagal memuat galeri foto.');
         }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
 
     fetchGallery();
-  }, [sessionId]);
+    return () => { active = false; };
+  }, [sessionId, loadAttempt]);
 
   const handleDownloadAll = () => {
     if (!sessionData?.images?.length) return;
@@ -205,6 +203,7 @@ export default function MobileGalleryView({ sessionId }) {
           <div style={{ fontSize: '4rem', marginBottom: '1rem' }}>🥺</div>
           <h2 style={{ color: 'var(--accent-dark)' }}>Oops!</h2>
           <p style={{ color: 'var(--muted)', marginTop: '0.5rem' }}>{error}</p>
+          <button type="button" onClick={() => setLoadAttempt(value => value + 1)}>Muat ulang galeri</button>
         </div>
       </div>
     );
@@ -212,7 +211,7 @@ export default function MobileGalleryView({ sessionId }) {
 
   const isVideoOrGif = (url) => url.toLowerCase().includes('.gif') || url.toLowerCase().includes('.mp4');
 
-  const variants = sessionData?.images?.filter(url => url.includes('/variant-') || url.includes('/final-print')) || [];
+  const variants = sessionData?.images?.filter(url => url.includes('/variant-') || url.includes('/final-print') || url.includes('/final-digital')) || [];
   const originals = sessionData?.images?.filter(url => url.includes('/original-') || url.includes('/image-')) || [];
   
   const displayVariants = variants.length > 0 ? variants : (sessionData?.images?.slice(0, 2) || []);
@@ -224,9 +223,9 @@ export default function MobileGalleryView({ sessionId }) {
       return aIsVideo ? 1 : -1;
     });
 
-  // Find the combined GIF, fallback to first GIF/video, then fallback to first original
+  // A published GIF is separate from the still result; do not label a regular still as video.
   const combinedGifUrl = sessionData?.images?.find(url => url.includes('featured-video.gif'));
-  const featuredVideoUrl = combinedGifUrl || displayOriginals.find(isVideoOrGif) || displayOriginals[0];
+  const featuredVideoUrl = !combinedGifUrl ? displayOriginals.find(isVideoOrGif) : null;
   const totalImages = sessionData?.images?.length || 0;
 
   const downloadImage = (url, filename) => {
@@ -258,7 +257,8 @@ export default function MobileGalleryView({ sessionId }) {
       <div style={{ textAlign: 'center', margin: '3.5rem auto 2.5rem', padding: '0 1.25rem', maxWidth: '760px' }}>
         <div style={{ color: '#2c8ed6', fontSize: '0.78rem', fontWeight: 900, letterSpacing: '0.16em', textTransform: 'uppercase', marginBottom: '0.8rem' }}>Gallery Customer</div>
         <h1 style={{ fontSize: 'clamp(2.4rem, 7vw, 4.5rem)', lineHeight: 1, fontWeight: '500', margin: '0 0 0.85rem', color: '#172033', letterSpacing: '0' }}>THANK YOU</h1>
-        <p style={{ color: '#64748b', fontSize: '1rem', margin: 0, lineHeight: 1.6 }}>Hasil foto Anda sudah siap dilihat dan diunduh.</p>
+        <p style={{ color: '#64748b', fontSize: '1rem', margin: 0, lineHeight: 1.6 }}>{totalImages > 0 ? 'Hasil foto Anda sudah siap dilihat dan diunduh.' : 'Hasil foto belum tersedia. Muat ulang galeri untuk memeriksa.'}</p>
+        {!totalImages && <button type="button" onClick={() => setLoadAttempt(value => value + 1)}>Muat ulang galeri</button>}
         <button disabled={!sessionData?.images?.length} onClick={handleDownloadAll} style={{ marginTop: '1.6rem', background: sessionData?.images?.length ? '#40a3eb' : '#cbd5e1', color: 'white', border: 'none', padding: '0.95rem 1.8rem', borderRadius: '999px', fontSize: '0.98rem', fontWeight: '900', cursor: sessionData?.images?.length ? 'pointer' : 'not-allowed', boxShadow: sessionData?.images?.length ? '0 16px 34px rgba(249, 115, 22, 0.28)' : 'none' }}>
           Download Semua Hasil
         </button>
@@ -274,7 +274,13 @@ export default function MobileGalleryView({ sessionId }) {
           </div>
         )}
 
-        {/* Featured Large Image (Simulated Video) */}
+        {combinedGifUrl && <section className="gallery-session-gif-card" aria-label="GIF sesi foto">
+          <h3>GIF sesi foto</h3>
+          <p>Cuplikan live tanpa suara.</p>
+          <img src={combinedGifUrl} alt="GIF sesi foto" />
+          <button type="button" onClick={() => downloadImage(combinedGifUrl, 'jiwalu-sesi-foto.gif')}>Unduh GIF</button>
+        </section>}
+        {/* Legacy moving result */}
         {featuredVideoUrl && (
           <div 
             onClick={() => setSelectedVideo(featuredVideoUrl)}

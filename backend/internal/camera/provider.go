@@ -20,9 +20,8 @@ type Info struct {
 	Port  string `json:"port"`
 }
 
-// Provider is the boundary handlers use to talk to a camera. The only
-// implementation is EdsdkBridgeProvider, which talks to the Canon EDSDK
-// bridge in photobooth-ui/canon-bridge.
+// Provider is the boundary handlers use to talk to a camera. Windows uses
+// EdsdkBridgeProvider by default and Mac gPhoto capture is explicitly opt-in.
 type Provider interface {
 	List(ctx context.Context) ([]Info, error)
 	// Capture triggers a shutter release and returns the raw JPEG bytes.

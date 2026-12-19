@@ -1,20 +1,18 @@
 package store
 
 import (
+	"context"
 	"database/sql"
-	_ "embed"
 	"encoding/json"
+	"errors"
 	"os"
-	"path/filepath"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"urbanmenphoto/backend/app/models"
+	"urbanmenphoto/backend/migrations"
 )
-
-//go:embed migrations/001_initial_schema.sql
-var embeddedInitialSchema string
 
 type PostgresStore struct {
 	db *sql.DB
@@ -25,39 +23,17 @@ func NewPostgresStore(databaseURL string) (*PostgresStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := db.Ping(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
 		return nil, err
 	}
-
-	store := &PostgresStore{db: db}
-	if err := store.applyMigrations(); err != nil {
+	if err := migrations.Apply(ctx, db); err != nil {
+		db.Close()
 		return nil, err
 	}
-	return store, nil
-}
-
-func (s *PostgresStore) applyMigrations() error {
-	migrationPath := resolveMigrationPath()
-	query, err := os.ReadFile(migrationPath)
-	if err != nil {
-		query = []byte(embeddedInitialSchema)
-	}
-	_, err = s.db.Exec(string(query))
-	return err
-}
-
-func resolveMigrationPath() string {
-	paths := []string{
-		filepath.Join("backend", "migrations", "001_initial_schema.sql"),
-		filepath.Join("migrations", "001_initial_schema.sql"),
-		filepath.Join("..", "..", "migrations", "001_initial_schema.sql"),
-	}
-	for _, path := range paths {
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
-	}
-	return paths[0]
+	return &PostgresStore{db: db}, nil
 }
 
 func (s *PostgresStore) ListSessions() []models.Session {
@@ -118,7 +94,12 @@ func (s *PostgresStore) InsertSession(session models.Session) error {
 }
 
 func (s *PostgresStore) UpdateSession(session models.Session) error {
-	_, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`
 		UPDATE sessions
 		SET email=$2, phone=$3, layout_id=$4, paper_size=$5, frame_id=$6, status=$7,
 		    final_image_key=$8, final_image_url=$9, print_image_key=$10, print_image_url=$11,
@@ -129,10 +110,13 @@ func (s *PostgresStore) UpdateSession(session models.Session) error {
 		session.Status, imageKey(session.FinalImage), imageURL(session.FinalImage), imageKey(session.PrintImage), imageURL(session.PrintImage),
 		imageKey(session.AnimatedImage), imageURL(session.AnimatedImage), session.DownloadURL,
 		session.CustomerTokenHash, session.UpdatedAt, session.ExpiresAt)
-	if err != nil {
+	if err := requireAffected(result, err); err != nil {
 		return err
 	}
-	return s.replaceSessionImages(session.ID, session.Images)
+	if err := replaceSessionImages(tx, session.ID, session.Images); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *PostgresStore) DeleteSession(id string) (models.Session, error) {
@@ -183,7 +167,7 @@ func (s *PostgresStore) MessagesBySession(sessionID string) []models.Message {
 func (s *PostgresStore) ListPayments() []models.Payment {
 	rows, err := s.db.Query(`
 		SELECT id, session_id, provider, amount, currency, status,
-		       provider_reference, snap_token, checkout_url, voucher_id, original_amount, discount_amount, created_at, updated_at
+		       provider_reference, snap_token, checkout_url, qr_string, qr_image_data, voucher_id, original_amount, discount_amount, created_at, updated_at
 		FROM payments
 		ORDER BY created_at DESC
 		LIMIT 500
@@ -198,7 +182,7 @@ func (s *PostgresStore) ListPayments() []models.Payment {
 func (s *PostgresStore) FindPayment(id string) (models.Payment, bool) {
 	row := s.db.QueryRow(`
 		SELECT id, session_id, provider, amount, currency, status,
-		       provider_reference, snap_token, checkout_url, voucher_id, original_amount, discount_amount, created_at, updated_at
+		       provider_reference, snap_token, checkout_url, qr_string, qr_image_data, voucher_id, original_amount, discount_amount, created_at, updated_at
 		FROM payments
 		WHERE id = $1
 	`, id)
@@ -209,7 +193,7 @@ func (s *PostgresStore) FindPayment(id string) (models.Payment, bool) {
 func (s *PostgresStore) PaymentsBySession(sessionID string) []models.Payment {
 	rows, err := s.db.Query(`
 		SELECT id, session_id, provider, amount, currency, status,
-		       provider_reference, snap_token, checkout_url, voucher_id, original_amount, discount_amount, created_at, updated_at
+		       provider_reference, snap_token, checkout_url, qr_string, qr_image_data, voucher_id, original_amount, discount_amount, created_at, updated_at
 		FROM payments
 		WHERE session_id = $1
 		ORDER BY created_at DESC
@@ -225,11 +209,12 @@ func (s *PostgresStore) InsertPayment(payment models.Payment) error {
 	_, err := s.db.Exec(`
 		INSERT INTO payments (
 			id, session_id, provider, amount, currency, status,
-			provider_reference, snap_token, checkout_url, voucher_id, original_amount, discount_amount, created_at, updated_at
+			provider_reference, snap_token, checkout_url, qr_string, qr_image_data, voucher_id, original_amount, discount_amount, created_at, updated_at
 		)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 	`, payment.ID, payment.SessionID, payment.Provider, payment.Amount, payment.Currency, payment.Status,
-		payment.ProviderRef, payment.SnapToken, payment.CheckoutURL, payment.VoucherID, payment.OriginalAmount, payment.DiscountAmount, payment.CreatedAt, payment.UpdatedAt)
+		payment.ProviderRef, payment.SnapToken, payment.CheckoutURL, payment.QRString, payment.QRImageData,
+		payment.VoucherID, payment.OriginalAmount, payment.DiscountAmount, payment.CreatedAt, payment.UpdatedAt)
 	return err
 }
 
@@ -237,10 +222,12 @@ func (s *PostgresStore) UpdatePayment(payment models.Payment) error {
 	_, err := s.db.Exec(`
 		UPDATE payments
 		SET provider=$2, amount=$3, currency=$4, status=$5,
-		    provider_reference=$6, snap_token=$7, checkout_url=$8, voucher_id=$9, original_amount=$10, discount_amount=$11, updated_at=$12
+		    provider_reference=$6, snap_token=$7, checkout_url=$8, qr_string=$9, qr_image_data=$10,
+		    voucher_id=$11, original_amount=$12, discount_amount=$13, updated_at=$14
 		WHERE id=$1
 	`, payment.ID, payment.Provider, payment.Amount, payment.Currency, payment.Status,
-		payment.ProviderRef, payment.SnapToken, payment.CheckoutURL, payment.VoucherID, payment.OriginalAmount, payment.DiscountAmount, payment.UpdatedAt)
+		payment.ProviderRef, payment.SnapToken, payment.CheckoutURL, payment.QRString, payment.QRImageData,
+		payment.VoucherID, payment.OriginalAmount, payment.DiscountAmount, payment.UpdatedAt)
 	return err
 }
 
@@ -443,7 +430,7 @@ func (s *PostgresStore) DeleteVoucher(id string) error {
 
 func (s *PostgresStore) FindAdminUserByEmail(email string) (models.AdminUser, bool) {
 	row := s.db.QueryRow(`
-		SELECT id, email, password_hash, role, created_at, updated_at
+		SELECT id, email, password_hash, role, google_id, avatar_url, two_factor_enabled, created_at, updated_at
 		FROM admin_users
 		WHERE email = $1
 	`, email)
@@ -453,7 +440,7 @@ func (s *PostgresStore) FindAdminUserByEmail(email string) (models.AdminUser, bo
 
 func (s *PostgresStore) FindAdminUserByID(id string) (models.AdminUser, bool) {
 	row := s.db.QueryRow(`
-		SELECT id, email, password_hash, role, created_at, updated_at
+		SELECT id, email, password_hash, role, google_id, avatar_url, two_factor_enabled, created_at, updated_at
 		FROM admin_users
 		WHERE id = $1
 	`, id)
@@ -463,7 +450,7 @@ func (s *PostgresStore) FindAdminUserByID(id string) (models.AdminUser, bool) {
 
 func (s *PostgresStore) ListAdminUsers() []models.AdminUser {
 	rows, err := s.db.Query(`
-		SELECT id, email, password_hash, role, created_at, updated_at
+		SELECT id, email, password_hash, role, google_id, avatar_url, two_factor_enabled, created_at, updated_at
 		FROM admin_users
 		ORDER BY created_at ASC
 	`)
@@ -483,13 +470,15 @@ func (s *PostgresStore) ListAdminUsers() []models.AdminUser {
 
 func (s *PostgresStore) UpsertAdminUser(user models.AdminUser) error {
 	_, err := s.db.Exec(`
-		INSERT INTO admin_users (id, email, password_hash, role, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6)
+		INSERT INTO admin_users (id, email, password_hash, role, google_id, avatar_url, two_factor_enabled, created_at, updated_at)
+		VALUES ($1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9)
 		ON CONFLICT (email) DO UPDATE SET
 			password_hash=EXCLUDED.password_hash,
 			role=EXCLUDED.role,
+			google_id=COALESCE(EXCLUDED.google_id, admin_users.google_id),
+			avatar_url=COALESCE(EXCLUDED.avatar_url, admin_users.avatar_url),
 			updated_at=EXCLUDED.updated_at
-	`, user.ID, user.Email, user.PasswordHash, user.Role, user.CreatedAt, user.UpdatedAt)
+	`, user.ID, user.Email, user.PasswordHash, user.Role, user.GoogleID, user.AvatarURL, user.TwoFactorEnabled, user.CreatedAt, user.UpdatedAt)
 	return err
 }
 
@@ -643,12 +632,12 @@ func (s *PostgresStore) hydrateSessionImages(session *models.Session) {
 	session.Images = images
 }
 
-func (s *PostgresStore) replaceSessionImages(sessionID string, images []string) error {
-	if _, err := s.db.Exec(`DELETE FROM session_images WHERE session_id = $1`, sessionID); err != nil {
+func replaceSessionImages(tx *sql.Tx, sessionID string, images []string) error {
+	if _, err := tx.Exec(`DELETE FROM session_images WHERE session_id = $1`, sessionID); err != nil {
 		return err
 	}
 	for index, image := range images {
-		_, err := s.db.Exec(`
+		_, err := tx.Exec(`
 			INSERT INTO session_images (id, session_id, kind, storage_key, public_url, mime_type, size_bytes, position, created_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		`, sessionID+"-image-"+itoa(index+1), sessionID, "gallery", image, image, "image/png", 0, index, time.Now())
@@ -715,7 +704,7 @@ type paymentScanner interface {
 
 func scanPayment(scanner paymentScanner) (models.Payment, error) {
 	var payment models.Payment
-	var providerRef, snapToken, checkoutURL, voucherID sql.NullString
+	var providerRef, snapToken, checkoutURL, qrString, qrImageData, voucherID sql.NullString
 	err := scanner.Scan(
 		&payment.ID,
 		&payment.SessionID,
@@ -726,6 +715,8 @@ func scanPayment(scanner paymentScanner) (models.Payment, error) {
 		&providerRef,
 		&snapToken,
 		&checkoutURL,
+		&qrString,
+		&qrImageData,
 		&voucherID,
 		&payment.OriginalAmount,
 		&payment.DiscountAmount,
@@ -735,6 +726,8 @@ func scanPayment(scanner paymentScanner) (models.Payment, error) {
 	payment.ProviderRef = nullableStringPtr(providerRef)
 	payment.SnapToken = nullableStringPtr(snapToken)
 	payment.CheckoutURL = nullableStringPtr(checkoutURL)
+	payment.QRString = nullableStringPtr(qrString)
+	payment.QRImageData = nullableStringPtr(qrImageData)
 	payment.VoucherID = nullableStringPtr(voucherID)
 	return payment, err
 }
@@ -780,7 +773,12 @@ func scanPaymentLogs(rows *sql.Rows) []models.PaymentLog {
 
 func scanAdminUser(scanner sessionScanner) (models.AdminUser, error) {
 	var user models.AdminUser
-	err := scanner.Scan(&user.ID, &user.Email, &user.PasswordHash, &user.Role, &user.CreatedAt, &user.UpdatedAt)
+	var password, googleID, avatarURL sql.NullString
+	err := scanner.Scan(&user.ID, &user.Email, &password, &user.Role, &googleID, &avatarURL,
+		&user.TwoFactorEnabled, &user.CreatedAt, &user.UpdatedAt)
+	user.PasswordHash = password.String // empty hashes are rejected by password login
+	user.GoogleID = nullableStringPtr(googleID)
+	user.AvatarURL = nullableStringPtr(avatarURL)
 	return user, err
 }
 
@@ -852,12 +850,14 @@ func (s *PostgresStore) DeleteLoginOTP(email string) error {
 	return err
 }
 
+func (s *PostgresStore) SupportsWallet() bool { return false }
+
 func (s *PostgresStore) GetWalletSettings() models.WalletSettings {
 	return models.WalletSettings{}
 }
 
 func (s *PostgresStore) SaveWalletSettings(settings models.WalletSettings) error {
-	return nil
+	return ErrWalletUnsupported
 }
 
 func (s *PostgresStore) ListWithdrawals() []models.Withdrawal {
@@ -865,11 +865,11 @@ func (s *PostgresStore) ListWithdrawals() []models.Withdrawal {
 }
 
 func (s *PostgresStore) InsertWithdrawal(withdrawal models.Withdrawal) error {
-	return nil
+	return ErrWalletUnsupported
 }
 
 func (s *PostgresStore) UpdateWithdrawal(withdrawal models.Withdrawal) error {
-	return nil
+	return ErrWalletUnsupported
 }
 
 func (s *PostgresStore) WithdrawalsByAdmin(adminID string) []models.Withdrawal {
@@ -877,11 +877,34 @@ func (s *PostgresStore) WithdrawalsByAdmin(adminID string) []models.Withdrawal {
 }
 
 func (s *PostgresStore) ListFilters() []models.Filter {
-	return []models.Filter{}
+	filters := []models.Filter{}
+	rows, err := s.db.Query(`
+		SELECT id, name, category, css, active, created_at, updated_at
+		FROM filters
+		ORDER BY created_at, id
+	`)
+	if err != nil {
+		return filters
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f models.Filter
+		if err := rows.Scan(&f.ID, &f.Name, &f.Category, &f.CSS, &f.Active, &f.CreatedAt, &f.UpdatedAt); err == nil {
+			filters = append(filters, f)
+		}
+	}
+	return filters
 }
 
 func (s *PostgresStore) UpsertFilter(filter models.Filter) error {
-	return nil
+	_, err := s.db.Exec(`
+		INSERT INTO filters (id, name, category, css, active, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT (id) DO UPDATE SET
+			name=EXCLUDED.name, category=EXCLUDED.category, css=EXCLUDED.css,
+			active=EXCLUDED.active, updated_at=EXCLUDED.updated_at
+	`, filter.ID, filter.Name, filter.Category, filter.CSS, filter.Active, filter.CreatedAt, filter.UpdatedAt)
+	return err
 }
 
 
@@ -899,11 +922,19 @@ func (p *PostgresStore) UpdateDeviceSettings(settings map[string]any) error {
 	if err != nil {
 		return err
 	}
-	os.MkdirAll("data", 0755)
-	return os.WriteFile("data/device_settings.json", file, 0644)
+	if err := os.MkdirAll("data", 0755); err != nil {
+		return err
+	}
+	return replaceJSONFile("data/device_settings.json", file)
 }
 
 func (p *PostgresStore) CreateProject(project models.Project) error {
+	if project.CreatedAt.IsZero() {
+		project.CreatedAt = time.Now()
+	}
+	if project.UpdatedAt.IsZero() {
+		project.UpdatedAt = project.CreatedAt
+	}
 	settingsJSON, err := json.Marshal(project.Settings)
 	if err != nil {
 		return err
@@ -922,47 +953,46 @@ func (p *PostgresStore) ListProjects() []models.Project {
 		FROM projects
 		ORDER BY created_at DESC
 	`)
+	projects := []models.Project{}
 	if err != nil {
-		return []models.Project{}
+		return projects
 	}
 	defer rows.Close()
-
-	var projects []models.Project
 	for rows.Next() {
-		var proj models.Project
-		var settingsJSON []byte
-		if err := rows.Scan(&proj.ID, &proj.Name, &proj.Cover, &settingsJSON, &proj.CreatedAt, &proj.UpdatedAt); err == nil {
-			var settings map[string]any
-			if err := json.Unmarshal(settingsJSON, &settings); err == nil {
-				proj.Settings = settings
-			}
-			projects = append(projects, proj)
+		if project, err := scanProject(rows); err == nil {
+			projects = append(projects, project)
 		}
-	}
-	if projects == nil {
-		return []models.Project{}
 	}
 	return projects
 }
 
 func (p *PostgresStore) GetProject(id string) (models.Project, bool) {
-	var proj models.Project
-	var settingsJSON []byte
-	err := p.db.QueryRow(`
+	row := p.db.QueryRow(`
 		SELECT id, name, cover_image, settings, created_at, updated_at
 		FROM projects
 		WHERE id = $1
-	`, id).Scan(&proj.ID, &proj.Name, &proj.Cover, &settingsJSON, &proj.CreatedAt, &proj.UpdatedAt)
-	
-	if err != nil {
-		return models.Project{}, false
+	`, id)
+	project, err := scanProject(row)
+	return project, err == nil
+}
+
+func scanProject(row sessionScanner) (models.Project, error) {
+	var project models.Project
+	var cover sql.NullString
+	var settingsJSON []byte
+	if err := row.Scan(&project.ID, &project.Name, &cover, &settingsJSON, &project.CreatedAt, &project.UpdatedAt); err != nil {
+		return models.Project{}, err
 	}
-	
-	var settings map[string]any
-	if err := json.Unmarshal(settingsJSON, &settings); err == nil {
-		proj.Settings = settings
+	project.Cover = cover.String
+	if len(settingsJSON) > 0 {
+		if err := json.Unmarshal(settingsJSON, &project.Settings); err != nil {
+			return models.Project{}, err
+		}
 	}
-	return proj, true
+	if project.Settings == nil {
+		project.Settings = map[string]any{}
+	}
+	return project, nil
 }
 
 func (p *PostgresStore) UpdateProject(project models.Project) error {
@@ -1006,22 +1036,112 @@ func (p *PostgresStore) DeleteProject(id string) error {
 }
 
 func (p *PostgresStore) ListSubscriptions() []models.Subscription {
-	return nil
+	items := []models.Subscription{}
+	rows, err := p.db.Query(`
+		SELECT id, name, price, duration_days, features, active, created_at, updated_at
+		FROM subscriptions ORDER BY created_at, id
+	`)
+	if err != nil {
+		return items
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sub models.Subscription
+		var features []byte
+		if err := rows.Scan(&sub.ID, &sub.Name, &sub.Price, &sub.DurationDays, &features, &sub.Active, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
+			continue
+		}
+		if err := json.Unmarshal(features, &sub.Features); err != nil {
+			continue
+		}
+		if sub.Features == nil {
+			sub.Features = []string{}
+		}
+		items = append(items, sub)
+	}
+	return items
 }
+
 func (p *PostgresStore) UpsertSubscription(sub models.Subscription) error {
-	return nil
+	if sub.Features == nil {
+		sub.Features = []string{}
+	}
+	features, err := json.Marshal(sub.Features)
+	if err != nil {
+		return err
+	}
+	if sub.UpdatedAt.IsZero() {
+		sub.UpdatedAt = time.Now()
+	}
+	if sub.CreatedAt.IsZero() {
+		sub.CreatedAt = sub.UpdatedAt
+	}
+	_, err = p.db.Exec(`
+		INSERT INTO subscriptions (id, name, price, duration_days, features, active, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, price=EXCLUDED.price,
+			duration_days=EXCLUDED.duration_days, features=EXCLUDED.features, active=EXCLUDED.active,
+			updated_at=EXCLUDED.updated_at
+	`, sub.ID, sub.Name, sub.Price, sub.DurationDays, features, sub.Active, sub.CreatedAt, sub.UpdatedAt)
+	return err
 }
+
 func (p *PostgresStore) DeleteSubscription(id string) error {
-	return nil
+	result, err := p.db.Exec("DELETE FROM subscriptions WHERE id = $1", id)
+	return requireAffected(result, err)
 }
 
 func (p *PostgresStore) ListFramesGif() []models.FrameGif {
-	return nil
+	items := []models.FrameGif{}
+	rows, err := p.db.Query(`
+		SELECT id, name, image_url, slot_json, active, created_at, updated_at
+		FROM frames_gif ORDER BY created_at, id
+	`)
+	if err != nil {
+		return items
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var frame models.FrameGif
+		if err := rows.Scan(&frame.ID, &frame.Name, &frame.ImageURL, &frame.SlotJSON, &frame.Active, &frame.CreatedAt, &frame.UpdatedAt); err == nil {
+			items = append(items, frame)
+		}
+	}
+	return items
 }
+
 func (p *PostgresStore) UpsertFrameGif(frame models.FrameGif) error {
-	return nil
+	if frame.UpdatedAt.IsZero() {
+		frame.UpdatedAt = time.Now()
+	}
+	if frame.CreatedAt.IsZero() {
+		frame.CreatedAt = frame.UpdatedAt
+	}
+	_, err := p.db.Exec(`
+		INSERT INTO frames_gif (id, name, image_url, slot_json, active, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, image_url=EXCLUDED.image_url,
+			slot_json=EXCLUDED.slot_json, active=EXCLUDED.active, updated_at=EXCLUDED.updated_at
+	`, frame.ID, frame.Name, frame.ImageURL, frame.SlotJSON, frame.Active, frame.CreatedAt, frame.UpdatedAt)
+	return err
 }
+
 func (p *PostgresStore) DeleteFrameGif(id string) error {
+	result, err := p.db.Exec("DELETE FROM frames_gif WHERE id = $1", id)
+	return requireAffected(result, err)
+}
+
+func requireAffected(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return os.ErrNotExist
+	}
 	return nil
 }
 
@@ -1029,5 +1149,5 @@ func (p *PostgresStore) GetPaymentKey() models.PaymentKey {
 	return models.PaymentKey{}
 }
 func (p *PostgresStore) SavePaymentKey(key models.PaymentKey) error {
-	return nil
+	return errors.New("configure payment gateway credentials at deployment")
 }

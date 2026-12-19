@@ -1,6 +1,12 @@
 package store
 
-import "urbanmenphoto/backend/app/models"
+import (
+	"errors"
+
+	"urbanmenphoto/backend/app/models"
+)
+
+var ErrWalletUnsupported = errors.New("wallet is not supported by this storage backend")
 
 type Store interface {
 	ListSessions() []models.Session
@@ -55,6 +61,7 @@ type Store interface {
 	FindLoginAttempt(email string) (models.LoginAttempt, bool)
 	UpsertLoginAttempt(attempt models.LoginAttempt) error
 
+	SupportsWallet() bool
 	GetWalletSettings() models.WalletSettings
 	SaveWalletSettings(settings models.WalletSettings) error
 	ListWithdrawals() []models.Withdrawal

@@ -1,28 +1,12 @@
 # CI/CD
 
-Repository ini memakai GitHub Actions untuk validasi dan deploy ke Vercel.
+Panduan ini mengikuti workflow yang ada di repo. Deployment dari dashboard atau integrasi Git di luar GitHub Actions bisa mempunyai konfigurasi berbeda.
 
-## Workflow
+| Workflow | Kapan jalan | Hasil |
+| --- | --- | --- |
+| [CI](../.github/workflows/ci.yml) | Pull request dan push ke `dev`, `staging`, atau `main` | Node.js 22 memasang dependensi, menjalankan Vitest, dan membuat build frontend. Job backend memakai versi Go dari `backend/go.mod` dan menjalankan `go test ./...`. |
+| [Deploy](../.github/workflows/deploy.yml) | Push ke `main` atau dijalankan manual | Membuat `dist/` lalu mengirim hanya frontend ke proyek Cloudflare Pages `jiwalu-photo-frontend` pada branch `main`. |
 
-- `CI`: jalan saat `pull_request` dan push ke `dev`, `staging`, atau `main`.
-- `Deploy`: jalan saat push ke `dev`, `staging`, atau `main`, dan bisa dijalankan manual dari tab Actions.
+Deploy Pages memerlukan `CLOUDFLARE_API_TOKEN` dan `CLOUDFLARE_ACCOUNT_ID` di GitHub Actions. Simpan nilainya sebagai secrets, bukan di repo.
 
-## Branch Mapping
-
-- `dev`: deploy frontend ke Cloudflare Workers project `urbanmenphoto` melalui integrasi Git Cloudflare.
-- `staging` atau `main`: deploy backend ke `urbanmenphoto-backend-staging`, lalu deploy frontend ke `photo-box-staging`.
-
-## GitHub Secrets
-
-Isi secrets ini di GitHub repository settings:
-
-| Secret | Value |
-| --- | --- |
-| `VERCEL_FRONTEND_STAGING_PROJECT_ID` | `prj_7d3gZ1ub9HwavH8jRW7IJJQvoQIS` |
-| `VERCEL_BACKEND_STAGING_PROJECT_ID` | `prj_uS01x6FawdpZj6hAEfQhlIIDjihD` |
-
-## Catatan Env
-
-Cloudflare Worker dev dikelola dari dashboard melalui integrasi Git; tidak membutuhkan Cloudflare API token di GitHub secrets. Pada setup pertama, gunakan build command `npm run build`, deploy command `npx wrangler deploy`, dan pilih branch produksi `dev`.
-
-Env rahasia seperti `DATABASE_URL`, SMTP, Midtrans server key, dan Midtrans client key tetap diatur di Vercel project backend. Workflow hanya memilih project dan menjalankan deploy.
+Workflow deploy ini tidak menerbitkan API Go. Atur URL API publik frontend (`VITE_BACKEND_API_URL`) jika deployment membutuhkan URL eksplisit. Kelola database, pembayaran, dan konfigurasi privat hanya di lingkungan backend yang dituju. Lihat [panduan backend](../backend/README.md) dan [deploy kiosk](DEPLOYMENT.md) untuk alur terpisah.

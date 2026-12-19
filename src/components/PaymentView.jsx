@@ -1,43 +1,76 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { logTransaction } from '../utils/transactionLogger.js';
 import { backendRequest, reportMonitoringError } from '../utils/backendApi.js';
 
-export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, title = "PEMBAYARAN", description = "Scan QRIS di bawah ini menggunakan aplikasi e-wallet Anda", showFeatures = false }) {
+const paymentIsPaid = payment => ['paid', 'success'].includes(payment?.status);
+const paymentHasFailed = payment => ['failed', 'expired', 'cancelled', 'canceled'].includes(payment?.status);
+const statusUnknown = 'Pembayaran belum terverifikasi. Cek status sebelum mencoba bayar lagi.';
+
+export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, title = 'PEMBAYARAN', description = 'Scan QRIS di bawah ini menggunakan aplikasi e-wallet Anda', showFeatures = false }) {
   const [isSimulating, setIsSimulating] = useState(false);
   const [paymentError, setPaymentError] = useState('');
-  const [customerEmail] = useState(orderDetails.email || orderDetails.backendSession?.email || '');
+  const [pendingCheckout, setPendingCheckout] = useState(null);
   const [voucherCode, setVoucherCode] = useState('');
+  const activeAttempt = useRef(null);
+  useEffect(() => () => { activeAttempt.current = null; }, []);
+
   const paymentMode = String(import.meta.env.VITE_PAYMENT_MODE || import.meta.env.VITE_MIDTRANS_ENVIRONMENT || 'sandbox').toLowerCase();
   const isDummyPayment = paymentMode === 'dummy';
-  const normalizedEmail = customerEmail.trim().toLowerCase();
+  const normalizedEmail = (orderDetails.email || orderDetails.backendSession?.email || '').trim().toLowerCase();
   const currentTotal = orderDetails.totalPrice || 0;
+  const packageName = showFeatures ? 'Basic Package'
+    : orderDetails.upsellDetails ? `Upsell: ${orderDetails.upsellDetails.map(item => item.name).join(', ')}`
+      : orderDetails.tier?.name || 'Package';
 
-  const handleSkipPayment = async () => {
+  const startAttempt = () => {
+    if (activeAttempt.current) return null;
+    const attempt = Symbol('checkout');
+    activeAttempt.current = attempt;
     setIsSimulating(true);
-    let pkgName = orderDetails.tier?.name || 'Package';
-    if (showFeatures) pkgName = 'Basic Package';
-    else if (orderDetails.upsellDetails) pkgName = `Upsell: ${orderDetails.upsellDetails.map(u => u.name).join(', ')}`;
-    
+    setPaymentError('');
+    return attempt;
+  };
+
+  const stopAttempt = (attempt) => {
+    if (activeAttempt.current !== attempt) return false;
+    activeAttempt.current = null;
+    setIsSimulating(false);
+    return true;
+  };
+
+  const fetchStatus = ({ session, payment }) => backendRequest(`/api/payments/${payment.id}`, null, {
+    sessionToken: session.customerToken,
+  });
+
+  const handleVerifiedStatus = (attempt, checkout, payment, message = statusUnknown) => {
+    if (!stopAttempt(attempt)) return;
+    if (paymentIsPaid(payment)) {
+      setPendingCheckout(null);
+      logTransaction({
+        amount: payment.amount ?? currentTotal,
+        packageName,
+        method: payment.provider === 'free' ? 'Free' : isDummyPayment ? 'Midtrans Dummy' : 'Midtrans',
+        status: 'Success',
+      });
+      onPaymentSuccess({ session: checkout.session, payment });
+    } else if (paymentHasFailed(payment)) {
+      setPendingCheckout(null);
+      setPaymentError('Pembayaran gagal atau sudah kedaluwarsa. Silakan coba lagi.');
+    } else {
+      setPendingCheckout(checkout);
+      setPaymentError(message);
+    }
+  };
+
+  const handleCheckStatus = async () => {
+    if (!pendingCheckout) return;
+    const attempt = startAttempt();
+    if (!attempt) return;
     try {
-      const session = orderDetails.backendSession || await backendRequest('/api/sessions', null, {
-        method: 'POST',
-        body: JSON.stringify({
-          status: 'created',
-          email: normalizedEmail || null,
-          paperSize: orderDetails.paperSize,
-          layoutId: orderDetails.layoutId,
-          frameId: orderDetails.frameId,
-        }),
-      });
-      
-      onPaymentSuccess({
-        session,
-        payment: { status: 'settled', amount: currentTotal },
-        midtransResult: { transaction_status: 'settlement', payment_type: 'dummy' },
-      });
-    } catch (err) {
-      setPaymentError(err.message || 'Gagal skip pembayaran.');
-      setIsSimulating(false);
+      const payment = await fetchStatus(pendingCheckout);
+      handleVerifiedStatus(attempt, pendingCheckout, payment);
+    } catch {
+      handleVerifiedStatus(attempt, pendingCheckout, null);
     }
   };
 
@@ -62,23 +95,54 @@ export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, ti
     document.body.appendChild(script);
   });
 
-  const handleMidtransPayment = async () => {
-    setIsSimulating(true);
-    setPaymentError('');
+  const openGateway = async (attempt, checkout) => {
+    if (!checkout.payment.snapToken) throw new Error('Backend tidak mengembalikan Midtrans Snap token.');
+    const snap = await loadMidtransSnap();
+    if (activeAttempt.current !== attempt) return;
 
-    let pkgName = orderDetails.tier?.name || 'Package';
-    if (showFeatures) {
-       pkgName = 'Basic Package';
-    } else if (orderDetails.upsellDetails) {
-       pkgName = `Upsell: ${orderDetails.upsellDetails.map(u => u.name).join(', ')}`;
+    let checkingGateway = false;
+    const checkGatewayResult = async (message) => {
+      if (checkingGateway || activeAttempt.current !== attempt) return;
+      checkingGateway = true;
+      let confirmed;
+      try {
+        confirmed = await fetchStatus(checkout);
+      } catch {
+        // Gateway callbacks are only hints. Keep this transaction for a later status check.
+      }
+      handleVerifiedStatus(attempt, checkout, confirmed, message);
+    };
+    snap.pay(checkout.payment.snapToken, {
+      onSuccess: () => checkGatewayResult(statusUnknown),
+      onPending: () => checkGatewayResult('Pembayaran masih tertunda. Selesaikan pembayaran, lalu cek status.'),
+      onError: () => checkGatewayResult(statusUnknown),
+      onClose: () => {
+        if (!checkingGateway) handleVerifiedStatus(attempt, checkout, null, 'Popup ditutup. Cek status atau lanjutkan transaksi yang sama.');
+      },
+    });
+  };
+
+  const handleResumePayment = async () => {
+    if (!pendingCheckout) return;
+    const attempt = startAttempt();
+    if (!attempt) return;
+    try {
+      await openGateway(attempt, pendingCheckout);
+    } catch (err) {
+      handleVerifiedStatus(attempt, pendingCheckout, null, err.message || statusUnknown);
     }
+  };
 
+  const handleMidtransPayment = async () => {
+    const attempt = startAttempt();
+    if (!attempt) return;
+    let checkout;
     try {
       if (normalizedEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(normalizedEmail)) {
         throw new Error('Format email tidak valid.');
       }
 
-      const session = orderDetails.backendSession || await backendRequest('/api/sessions', null, {
+      let session = orderDetails.backendSession || await backendRequest('/api/sessions', null, {
         method: 'POST',
         body: JSON.stringify({
           status: 'created',
@@ -88,160 +152,51 @@ export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, ti
           frameId: orderDetails.frameId,
         }),
       });
+      if (activeAttempt.current !== attempt) return;
+      if (!session?.id || !session.customerToken) throw new Error('Sesi pembayaran belum siap.');
       if (orderDetails.backendSession?.id && normalizedEmail && orderDetails.backendSession.email !== normalizedEmail) {
-        await backendRequest(`/api/sessions/${orderDetails.backendSession.id}`, null, {
+        await backendRequest(`/api/sessions/${session.id}`, null, {
           method: 'PATCH',
-          sessionToken: orderDetails.backendSession.customerToken,
+          sessionToken: session.customerToken,
           body: JSON.stringify({ email: normalizedEmail }),
         });
-        session.email = normalizedEmail;
-      }
-      if (isDummyPayment) {
-        const payment = await backendRequest('/api/payments', null, {
-          method: 'POST',
-          sessionToken: session.customerToken,
-          body: JSON.stringify({
-            sessionId: session.id,
-            provider: 'qris-simulation',
-            amount: currentTotal,
-            currency: 'IDR',
-            voucherCode: voucherCode.trim() || undefined,
-          }),
-        });
-        logTransaction({
-          amount: currentTotal,
-          packageName: pkgName,
-          method: 'Midtrans Dummy',
-          status: 'Success'
-        });
-        onPaymentSuccess({
-          session,
-          payment,
-          midtransResult: {
-            transaction_status: 'settlement',
-            payment_type: 'dummy',
-          },
-        });
-        return;
+        if (activeAttempt.current !== attempt) return;
+        session = { ...session, email: normalizedEmail };
       }
 
-      let payment = await backendRequest('/api/payments', null, {
+      const payment = await backendRequest('/api/payments', null, {
         method: 'POST',
         sessionToken: session.customerToken,
         body: JSON.stringify({
           sessionId: session.id,
-          provider: 'midtrans',
+          provider: isDummyPayment ? 'qris-simulation' : 'midtrans',
           amount: currentTotal,
           currency: 'IDR',
           voucherCode: voucherCode.trim() || undefined,
         }),
       });
-
-      if (payment.status === 'paid' || payment.provider === 'free') {
-        logTransaction({
-          amount: currentTotal,
-          packageName: pkgName,
-          method: 'Free',
-          status: 'Success'
-        });
-        onPaymentSuccess({
-          session,
-          payment,
-          midtransResult: {
-            transaction_status: 'settlement',
-            payment_type: 'free',
-          },
-        });
+      if (activeAttempt.current !== attempt) return;
+      if (!payment?.id) throw new Error('Backend tidak mengembalikan ID pembayaran.');
+      checkout = { session, payment };
+      if (paymentIsPaid(payment) || paymentHasFailed(payment) || isDummyPayment) {
+        handleVerifiedStatus(attempt, checkout, payment);
         return;
       }
 
-      if (!payment.snapToken) {
-        throw new Error('Backend tidak mengembalikan Midtrans Snap token.');
-      }
-
-      const snap = await loadMidtransSnap();
-      const confirmPayment = async (result, fallbackStatus = '') => {
-        const transactionStatus = result?.transaction_status || fallbackStatus;
-        return backendRequest(`/api/payments/${payment.id}/confirm`, null, {
-          method: 'POST',
-          sessionToken: session.customerToken,
-          body: JSON.stringify({
-            order_id: result?.order_id || payment.id,
-            transaction_status: transactionStatus,
-            fraud_status: result?.fraud_status || '',
-            status_code: result?.status_code || '',
-            gross_amount: result?.gross_amount ? String(result.gross_amount) : String(currentTotal),
-            payment_type: result?.payment_type || '',
-            transaction_id: result?.transaction_id || '',
-          }),
-        });
-      };
-      snap.pay(payment.snapToken, {
-        onSuccess: async (result) => {
-          logTransaction({
-            amount: currentTotal,
-            packageName: pkgName,
-            method: 'Midtrans',
-            status: result?.transaction_status || 'Success'
-          });
-          try {
-            payment = await confirmPayment(result, 'settlement');
-          } catch (confirmErr) {
-            console.warn('Payment confirmation failed; falling back to payment fetch.', confirmErr);
-            try {
-              payment = await backendRequest(`/api/payments/${payment.id}`, null);
-            } catch {
-              // Webhook may still be processing; continue with the original payment data.
-            }
-          }
-          onPaymentSuccess({ session, payment, midtransResult: result });
-        },
-        onPending: async (result) => {
-          try {
-            payment = await confirmPayment(result, 'pending');
-          } catch (confirmErr) {
-            console.warn('Pending payment confirmation failed.', confirmErr);
-          }
-          setIsSimulating(false);
-          setPaymentError('Pembayaran masih pending. Selesaikan pembayaran dari aplikasi Anda.');
-          console.info('Midtrans pending payment:', result);
-        },
-        onError: async (result) => {
-          reportMonitoringError({
-            category: 'payment',
-            sessionId: session.id,
-            message: 'Midtrans payment error.',
-            source: 'payment_view',
-            metadata: { result, paymentId: payment.id },
-          });
-          try {
-            payment = await confirmPayment(result, 'failure');
-          } catch (confirmErr) {
-            console.warn('Failed payment confirmation failed.', confirmErr);
-          }
-          setIsSimulating(false);
-          setPaymentError('Pembayaran gagal. Silakan coba lagi.');
-        },
-        onClose: () => {
-          setIsSimulating(false);
-          setPaymentError('Popup pembayaran ditutup sebelum selesai.');
-        }
-      });
+      await openGateway(attempt, checkout);
     } catch (err) {
+      if (activeAttempt.current !== attempt) return;
       reportMonitoringError({
         category: 'payment',
-        sessionId: orderDetails.backendSession?.id || '',
-        message: err.message || 'Gagal memproses payment.',
+        sessionId: checkout?.session.id || orderDetails.backendSession?.id || '',
+        message: err.message || 'Gagal memproses pembayaran.',
         source: 'payment_view',
-        metadata: {
-          amount: currentTotal,
-          paperSize: orderDetails.paperSize || '',
-          layoutId: orderDetails.layoutId || '',
-          frameId: orderDetails.frameId || '',
-        },
       });
-      setIsSimulating(false);
-      setPaymentError(err.message);
+      if (checkout) {
+        handleVerifiedStatus(attempt, checkout, null, `${err.message || 'Gagal memproses pembayaran.'} Cek status transaksi terlebih dahulu.`);
+      } else if (stopAttempt(attempt)) {
+        setPaymentError(err.message || 'Gagal memproses pembayaran.');
+      }
     }
   };
 
@@ -249,8 +204,8 @@ export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, ti
     return (
       <div className="wizard-step payment-success">
         <div className="success-icon">...</div>
-        <h2>Membuka Pembayaran</h2>
-        <p className="subtitle">Tunggu sebentar, Midtrans sedang disiapkan...</p>
+        <h2>{pendingCheckout ? 'Mengecek Pembayaran' : 'Membuka Pembayaran'}</h2>
+        <p className="subtitle">Tunggu sebentar, status pembayaran sedang diproses.</p>
       </div>
     );
   }
@@ -316,17 +271,20 @@ export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, ti
           {voucherCode && <p style={{ fontSize: '0.75rem', color: '#64748b' }}>Diskon akan diterapkan saat lanjut bayar.</p>}
         </div>
 
-        <button className="primary-action payment-action-button" onClick={handleMidtransPayment}>
-          {isDummyPayment ? 'Simulasikan Bayar Berhasil' : 'Bayar Sekarang'}
-        </button>
-        <button 
-          onClick={handleSkipPayment} 
-          style={{ width: '100%', padding: '0.8rem', marginTop: '1rem', background: '#e2e8f0', color: '#475569', border: 'none', borderRadius: '999px', fontWeight: 800, cursor: 'pointer' }}
-        >
-          Lewati Pembayaran (Testing)
-        </button>
+        {pendingCheckout ? (
+          <div>
+            <button className="primary-action payment-action-button" type="button" onClick={handleCheckStatus}>Cek Status Pembayaran</button>
+            {!isDummyPayment && pendingCheckout.payment.snapToken && (
+              <button className="primary-action payment-action-button" type="button" onClick={handleResumePayment}>Lanjutkan Pembayaran</button>
+            )}
+          </div>
+        ) : (
+          <button className="primary-action payment-action-button" type="button" onClick={handleMidtransPayment}>
+            {isDummyPayment ? 'Simulasikan Bayar Berhasil' : 'Bayar Sekarang'}
+          </button>
+        )}
         {paymentError && (
-          <p className="payment-error">{paymentError}</p>
+          <p className="payment-error" role="alert">{paymentError}</p>
         )}
       </div>
     </section>

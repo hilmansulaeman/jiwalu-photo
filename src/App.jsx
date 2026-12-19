@@ -5,9 +5,8 @@ import HeadcountView from './components/HeadcountView.jsx';
 import PaymentView from './components/PaymentView.jsx';
 import CameraView from './components/CameraView.jsx';
 import StudioEditorView from './components/StudioEditorView.jsx';
-import LiveWallView from './components/LiveWallView.jsx';
-import ThankYouScreen from './components/ThankYouScreen.jsx';
-import FilterPanel from './components/FilterPanel.jsx';
+import BoothFramePicker from './components/BoothFramePicker.jsx';
+import { captureCountForFrame } from './utils/boothPhotoPlan.js';
 import { FILTERS } from './utils/photoConfig.js';
 import MobileGalleryView from './components/MobileGalleryView.jsx';
 import AdminDashboard from './components/AdminDashboard.jsx';
@@ -19,12 +18,12 @@ const STEPS = {
   PACKAGE_TIER: 'PACKAGE_TIER',
   HEADCOUNT: 'HEADCOUNT',
   PAYMENT_1: 'PAYMENT_1', // Initial payment
+  PRE_CAPTURE_FRAME: 'PRE_CAPTURE_FRAME',
   CAMERA: 'CAMERA',
   STUDIO_EDITOR: 'STUDIO_EDITOR',
-  PAYMENT_2: 'PAYMENT_2', // Upsell payment
-  LIVE_WALL_SHARE: 'LIVE_WALL_SHARE',
-  THANK_YOU: 'THANK_YOU',
 };
+
+const defaultLivePreferences = Object.freeze({ mirror: null, zoomed: false, confirmed: false });
 
 const getSessionDurationMs = () => {
   const settings = getKioskSettings();
@@ -41,24 +40,25 @@ function formatRemainingTime(milliseconds) {
 
 
 export default function App() {
-  // Simple router for client gallery and admin
-  const isGalleryRoute = window.location.pathname.startsWith('/gallery/');
-  const sessionId = isGalleryRoute ? window.location.pathname.split('/gallery/')[1] : null;
+  const [path, setPath] = useState(() => window.location.pathname);
 
-  const isAdminRoute = window.location.pathname.startsWith('/admin');
+  useEffect(() => {
+    const updatePath = () => setPath(window.location.pathname);
+    window.addEventListener('popstate', updatePath);
+    return () => window.removeEventListener('popstate', updatePath);
+  }, []);
 
   useEffect(() => {
     syncKioskSettings();
   }, []);
 
-  if (isGalleryRoute && sessionId) {
-    return <MobileGalleryView sessionId={sessionId} />;
-  }
+  const sessionId = path.startsWith('/gallery/') ? path.split('/')[2] : null;
+  if (sessionId) return <MobileGalleryView key={sessionId} sessionId={sessionId} />;
+  if (path === '/admin' || path.startsWith('/admin/')) return <AdminDashboard />;
+  return <KioskApp />;
+}
 
-  if (isAdminRoute) {
-    return <AdminDashboard />;
-  }
-
+function KioskApp() {
   const [currentStep, setCurrentStep] = useState(STEPS.IDLE);
 
   const [orderDetails, setOrderDetails] = useState({
@@ -69,18 +69,17 @@ export default function App() {
     filter: FILTERS[0]
   });
 
-  const [upsellDetails, setUpsellDetails] = useState({
-    variants: [],
-    upsellPrice: 0,
-    upsellItems: []
-  });
-
   const [capturedPhotos, setCapturedPhotos] = useState([]);
-  const [selectedPhotos, setSelectedPhotos] = useState([]);
+  const [chosenFrame, setChosenFrame] = useState(null);
+  const [livePreferences, setLivePreferences] = useState(defaultLivePreferences);
+  const [frameCatalog, setFrameCatalog] = useState(null);
+  const boothPoseLimit = captureCountForFrame(chosenFrame);
   const [sessionExpiresAt, setSessionExpiresAt] = useState(null);
   const [remainingSessionMs, setRemainingSessionMs] = useState(0);
   const [backendSession, setBackendSession] = useState(null);
-  const [backendPayment, setBackendPayment] = useState(null);
+  const [liveClip, setLiveClip] = useState(null);
+  const [paidForGallery, setPaidForGallery] = useState(false);
+  const authorized = Boolean(backendSession?.id && backendSession?.customerToken);
 
   useEffect(() => {
     if (!sessionExpiresAt) return undefined;
@@ -101,6 +100,7 @@ export default function App() {
   }, [sessionExpiresAt]);
 
   const resetApp = () => {
+    setLiveClip(null);
     setCurrentStep(STEPS.IDLE);
     setOrderDetails({
       tier: null,
@@ -109,26 +109,28 @@ export default function App() {
       totalPrice: 0,
       filter: FILTERS[0]
     });
-    setUpsellDetails({
-      variants: [],
-      upsellPrice: 0,
-      upsellItems: []
-    });
     setCapturedPhotos([]);
-    setSelectedPhotos([]);
+    setFrameCatalog(null);
+    setChosenFrame(null);
+    setLivePreferences(defaultLivePreferences);
     setSessionExpiresAt(null);
     setRemainingSessionMs(getSessionDurationMs());
     setBackendSession(null);
-    setBackendPayment(null);
+    setPaidForGallery(false);
   };
 
   const startTimedSession = ({ session, payment } = {}) => {
+    setLiveClip(null);
+    setFrameCatalog(null);
+    setChosenFrame(null);
+    setLivePreferences(defaultLivePreferences);
     setBackendSession(session || null);
-    setBackendPayment(payment || null);
+    setPaidForGallery(Boolean(session?.id && session?.customerToken && ['paid','success'].includes(payment?.status) &&
+      (!payment.sessionId || payment.sessionId === session.id)));
     const duration = getSessionDurationMs();
     setSessionExpiresAt(Date.now() + duration);
     setRemainingSessionMs(duration);
-    setCurrentStep(STEPS.CAMERA);
+    setCurrentStep(STEPS.PRE_CAPTURE_FRAME);
   };
 
   const renderStep = () => {
@@ -179,13 +181,32 @@ export default function App() {
           />
         );
 
+      case STEPS.PRE_CAPTURE_FRAME:
+        return <BoothFramePicker authorized={authorized} frames={frameCatalog} onFramesLoaded={setFrameCatalog}
+          previousFrame={chosenFrame}
+          onPick={frame => {
+            if (!authorized || document.hidden || !captureCountForFrame(frame)) return;
+            setChosenFrame(frame);
+            setCurrentStep(STEPS.CAMERA);
+          }} />;
+
       case STEPS.CAMERA:
+        if (!authorized || !chosenFrame || !boothPoseLimit) return null;
         return (
           <CameraView
+            backendSession={backendSession}
             filter={orderDetails.filter}
-            poseLimit={5}
+            poseLimit={boothPoseLimit}
+            frameName={chosenFrame.name}
+            framePlan={chosenFrame}
+            livePreferences={livePreferences}
+            onLivePreferencesChange={setLivePreferences}
+            onBackToFrame={() => setCurrentStep(STEPS.PRE_CAPTURE_FRAME)}
+            onSessionGifCapture={setLiveClip}
             onFinishSession={(photos) => {
+              if (photos.length !== boothPoseLimit) return;
               setCapturedPhotos(photos);
+              setSessionExpiresAt(null);
               setCurrentStep(STEPS.STUDIO_EDITOR);
             }}
           />
@@ -194,64 +215,15 @@ export default function App() {
       case STEPS.STUDIO_EDITOR:
         return (
           <StudioEditorView
+            key={backendSession?.id || 'booth-editor'}
             photos={capturedPhotos}
-            onNext={(result) => {
-              const upsellItems = result.upsellPrice > 0 ? [{ name: `Tambah ${result.variants.length - 1} Varian Cetak`, price: result.upsellPrice }] : [];
-              const firstVariant = result.variants?.[0];
-              setOrderDetails(prev => ({
-                ...prev,
-                layoutId: firstVariant?.template?.id,
-                paperSize: firstVariant?.paperSize?.id,
-                frameId: firstVariant?.frame?.id,
-              }));
-              setUpsellDetails({
-                variants: result.variants,
-                upsellPrice: result.upsellPrice,
-                upsellItems
-              });
-              setSessionExpiresAt(null);
-
-              if (result.upsellPrice > 0) {
-                setCurrentStep(STEPS.PAYMENT_2);
-              } else {
-                setCurrentStep(STEPS.LIVE_WALL_SHARE);
-              }
-            }}
-          />
-        );
-
-      case STEPS.PAYMENT_2:
-        return (
-          <PaymentView
-            title="Pembayaran Tambahan (Upsell)"
-            description="Anda menambahkan frame/template premium. Silakan selesaikan pembayaran."
-            orderDetails={{
-              backendSession,
-              totalPrice: upsellDetails.upsellPrice,
-              upsellDetails: upsellDetails.upsellItems
-            }}
-            onPaymentSuccess={({ payment } = {}) => {
-              if (payment) setBackendPayment(payment);
-              setCurrentStep(STEPS.LIVE_WALL_SHARE);
-            }}
-            onBack={() => setCurrentStep(STEPS.UPSELL)}
-          />
-        );
-
-      case STEPS.LIVE_WALL_SHARE:
-        return (
-          <LiveWallView
-            orderDetails={orderDetails}
-            upsellDetails={upsellDetails}
-            capturedPhotos={capturedPhotos}
+            frame={chosenFrame}
+            liveClip={liveClip}
+            paidForGallery={paidForGallery}
             backendSession={backendSession}
-            backendPayment={backendPayment}
-            onNext={() => setCurrentStep(STEPS.THANK_YOU)}
+            onFinish={resetApp}
           />
         );
-
-      case STEPS.THANK_YOU:
-        return <ThankYouScreen onReset={resetApp} />;
 
       default:
         return <LandingPage onStart={() => {
@@ -270,7 +242,8 @@ export default function App() {
   return (
     <main className="app-shell wizard-shell">
       <header className="topbar">
-        <button className="brand-button" type="button" onClick={resetApp}>
+        <button className="brand-button" type="button" onClick={resetApp}
+          disabled={authorized && [STEPS.PRE_CAPTURE_FRAME, STEPS.CAMERA, STEPS.STUDIO_EDITOR].includes(currentStep)}>
           <img src={logoJiwalu} alt="Jiwalu Photobooth" style={{ height: '58px', width: 'auto' }} />
         </button>
         {sessionExpiresAt ? (

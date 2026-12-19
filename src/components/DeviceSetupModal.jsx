@@ -1,122 +1,137 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { listDslrCameras } from '../utils/dslr.js';
-import { getKioskSettings, saveKioskSettings, getActiveProjectId, setActiveProjectId, syncKioskSettings } from '../utils/kioskConfig.js';
+import { cameraDisconnectedMessage, getCameraStreamForProfile, listVideoDevices, stopStream } from '../utils/camera.js';
+import { getKioskSettings, saveKioskSettings, getActiveProjectId, setActiveProjectId, syncKioskSettings, selectCameraDevice, applyRecoveredWebcam } from '../utils/kioskConfig.js';
 import { getBackendApiUrl } from '../utils/backendApi.js';
-import { X, Save, Lock, Camera, Download, Power, MonitorPlay, Globe, LayoutTemplate } from './ui/icons.jsx';
+import { X, Lock, Camera, Download, Power, MonitorPlay, Globe, LayoutTemplate } from './ui/icons.jsx';
 
 export default function DeviceSetupModal({ onClose }) {
-  const [settings, setSettings] = useState(getKioskSettings());
+  const [settings, setSettings] = useState(getKioskSettings);
   const [cameras, setCameras] = useState([]);
   const [webcams, setWebcams] = useState([]);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState(getActiveProjectId() || '');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [hardwareAttempt, setHardwareAttempt] = useState(0);
+  const [previewError, setPreviewError] = useState('');
+  const [webcamError, setWebcamError] = useState('');
+  const [dslrStatus, setDslrStatus] = useState('');
+  const verifiedRecovery = useRef(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [pinMode, setPinMode] = useState(false);
   const [newPin, setNewPin] = useState(settings.lockFullscreenPin || '000000');
   const videoRef = useRef(null);
 
+  const currentCamera = settings.cameraProfiles[0];
+  const isWebcam = currentCamera.captureMode === 'webcam';
+  const selectedOption = currentCamera.captureMode === 'dslr'
+    ? (currentCamera.tetherPort ? `dslr:${currentCamera.tetherPort}` : '')
+    : (currentCamera.deviceId ? `webcam:${currentCamera.deviceId}` : currentCamera.deviceLabel ? 'saved-webcam' : currentCamera.useBrowserDefault ? 'default-webcam' : '');
+  const cameraOptions = [
+    ...webcams.map(device => ({ kind: 'webcam', key: `webcam:${device.deviceId}`, ...device })),
+    ...cameras.map(device => ({ kind: 'dslr', key: `dslr:${device.port}`, port: device.port, label: device.model })),
+  ];
+  const optionIsMissing = selectedOption && selectedOption !== 'default-webcam'
+    && !cameraOptions.some(option => option.key === selectedOption);
+
   useEffect(() => {
-    let currentStream = null;
-    const currentCamera = settings.cameraProfiles?.[0] || {};
-    
+    let cancelled = false;
+    let stream;
+    const video = videoRef.current;
+    const profile = { id: currentCamera.id, captureMode: currentCamera.captureMode,
+      deviceId: currentCamera.deviceId, deviceLabel: currentCamera.deviceLabel, facingMode: currentCamera.facingMode };
+    verifiedRecovery.current = null;
+    setPreviewError('');
+    if (profile.captureMode !== 'webcam' || (!profile.deviceId && !profile.deviceLabel && !previewAttempt)) return;
+
     async function startPreview() {
-      if (currentCamera.captureMode === 'webcam' && currentCamera.deviceId) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: currentCamera.deviceId } }
-          });
-          currentStream = stream;
-          if (videoRef.current) {
-            videoRef.current.srcObject = stream;
-          }
-        } catch (err) {
-          console.warn('Failed to start camera preview', err);
+      try {
+        const resolved = await getCameraStreamForProfile(profile);
+        if (cancelled) {
+          stopStream(resolved.stream);
+          return;
         }
+        stream = resolved.stream;
+        if (resolved.recovered) verifiedRecovery.current = { profile, resolved };
+        video.srcObject = stream;
+        resolved.track.addEventListener?.('ended', () => {
+          if (cancelled) return;
+          stopStream(stream);
+          video.srcObject = null;
+          setPreviewError(cameraDisconnectedMessage);
+        }, { once: true });
+        // Permissions granted by this exact preview can now expose device labels.
+        listVideoDevices().then(devices => {
+          if (!cancelled) {
+            setWebcams(devices);
+            setWebcamError('');
+          }
+        }).catch(() => {});
+      } catch (error) {
+        if (!cancelled) setPreviewError(error.message || 'Kamera tidak dapat dibuka.');
       }
     }
-    
+
     startPreview();
-    
     return () => {
-      if (currentStream) {
-        currentStream.getTracks().forEach(track => track.stop());
-      }
+      cancelled = true;
+      stopStream(stream);
+      if (video && video.srcObject === stream) video.srcObject = null;
     };
-  }, [settings.cameraProfiles]);
+  }, [currentCamera.id, currentCamera.captureMode, currentCamera.deviceId, currentCamera.deviceLabel, currentCamera.facingMode, previewAttempt]);
 
   useEffect(() => {
-    async function loadHardware() {
-      try {
-        setLoading(true);
-        // Load projects
-        try {
-          const projRes = await fetch(`${getBackendApiUrl()}/api/projects`);
-          if (projRes.ok) {
-            const data = await projRes.json();
-            setProjects(data?.data || []);
-          }
-        } catch (err) {
-          console.warn('Could not load projects', err);
-        }
-
-        // Load webcams
-        try {
-          // Minta izin akses kamera terlebih dahulu agar label dan ID bisa terbaca
-          try {
-            const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-            stream.getTracks().forEach(track => track.stop());
-          } catch (permErr) {
-            console.warn('Izin kamera ditolak atau tidak tersedia', permErr);
-          }
-          const devices = await navigator.mediaDevices.enumerateDevices();
-          const videoDevices = devices.filter(d => d.kind === 'videoinput');
-          setWebcams(videoDevices);
-        } catch (err) {
-          console.warn('Could not load webcams', err);
-        }
-
-        // Load DSLR cameras
-        try {
-          const hwCameras = await listDslrCameras();
-          setCameras(hwCameras || []);
-        } catch (err) {
-          console.warn('Could not load DSLR cameras', err);
-        }
-      } catch (err) {
-        setErrorMsg('Gagal memuat perangkat hardware.');
-      } finally {
-        setLoading(false);
+    let cancelled = false;
+    fetch(`${getBackendApiUrl()}/api/projects`).then(async response => {
+      if (response.ok) {
+        const data = await response.json();
+        if (!cancelled) setProjects(data?.data || []);
       }
-    }
-    loadHardware();
+    }).catch(error => console.warn('Could not load projects', error));
+    return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setWebcamError('');
+    setDslrStatus('Mengecek Canon DSLR lewat backend booth…');
+    listVideoDevices().then(devices => {
+      if (!cancelled) setWebcams(devices);
+    }).catch(error => {
+      if (!cancelled) {
+        setWebcams([]);
+        setWebcamError(error.message);
+      }
+    });
+    listDslrCameras().then(devices => {
+      if (cancelled) return;
+      const found = Array.isArray(devices) ? devices.filter(device => typeof device.port === 'string' && device.port) : [];
+      setCameras(found);
+      setDslrStatus(found.length ? '' : 'Canon DSLR belum terdeteksi. Cek daya, kabel USB data, dan mode kamera di backend booth.');
+    }).catch(error => {
+      if (!cancelled) {
+        setCameras([]);
+        setDslrStatus(error.status === 503 ? error.message : 'Backend kamera USB belum dapat dihubungi. Windows memakai CanonBridge.exe; Mac memakai backend lokal dengan mode gPhoto.');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [hardwareAttempt]);
 
   const handleChange = (field, value) => {
     setSettings(prev => ({ ...prev, [field]: value }));
   };
 
-  const handleCameraChange = (deviceId, label) => {
-    setSettings(prev => {
-      const newProfiles = [...prev.cameraProfiles];
-      if (newProfiles.length > 0) {
-        newProfiles[0] = {
-          ...newProfiles[0],
-          deviceId: deviceId,
-          deviceLabel: label || deviceId,
-          captureMode: deviceId.startsWith('usb:') || deviceId.startsWith('canon:') ? 'dslr' : 'webcam'
-        };
-      }
-      return { ...prev, cameraProfiles: newProfiles };
-    });
+  const handleCameraChange = key => {
+    const selection = key === 'default-webcam' ? { kind: 'default' } : cameraOptions.find(option => option.key === key);
+    setSettings(prev => selectCameraDevice(prev, currentCamera.id, selection));
   };
 
   const handleSave = () => {
-    saveKioskSettings({
-      ...settings,
-      lockFullscreenPin: newPin
-    });
-    onClose();
+    const recovery = verifiedRecovery.current;
+    const updated = recovery ? applyRecoveredWebcam(settings, recovery.profile, recovery.resolved) : settings;
+    if (saveKioskSettings({ ...updated, lockFullscreenPin: newPin })) onClose();
+    else setErrorMsg('Pengaturan belum tersimpan. Coba tekan Save lagi.');
   };
 
   const handleProjectChange = async (projectId) => {
@@ -127,9 +142,6 @@ export default function DeviceSetupModal({ onClose }) {
     setSettings(getKioskSettings());
     setLoading(false);
   };
-
-  const currentCamera = settings.cameraProfiles?.[0] || {};
-  const isWebcam = currentCamera.captureMode === 'webcam';
 
   return (
     <div style={styles.overlay}>
@@ -147,6 +159,7 @@ export default function DeviceSetupModal({ onClose }) {
             <div style={styles.card}>
               <select 
                 style={styles.select}
+                disabled={loading}
                 value={selectedProjectId}
                 onChange={(e) => handleProjectChange(e.target.value)}
               >
@@ -171,28 +184,34 @@ export default function DeviceSetupModal({ onClose }) {
                   </div>
                 )}
               </div>
-              <select 
+              <select
+                aria-label="Kamera utama"
                 style={styles.select}
-                value={currentCamera.deviceId || ''}
-                onChange={(e) => handleCameraChange(e.target.value, e.target.options[e.target.selectedIndex].text)}
+                value={selectedOption}
+                onChange={event => handleCameraChange(event.target.value)}
               >
-                <option value="">Pilih Kamera</option>
+                <option value="" disabled>Pilih Kamera</option>
+                <option value="default-webcam">Default kamera browser</option>
+                {optionIsMissing && <option value={selectedOption} disabled>{currentCamera.deviceLabel || currentCamera.tetherPort || 'Kamera tersimpan'} (ID tersimpan)</option>}
                 <optgroup label="Webcams">
-                  {webcams.map(cam => (
-                    <option key={cam.deviceId} value={cam.deviceId}>
-                      {cam.label || `Camera (${cam.deviceId.slice(0, 5)})`}
-                    </option>
+                  {cameraOptions.filter(option => option.kind === 'webcam').map((option, index) => (
+                    <option key={option.key} value={option.key}>{option.label || `Kamera ${index + 1}`}</option>
                   ))}
                 </optgroup>
-                <optgroup label="Hardware Agent (DSLR)">
-                  {(cameras || []).map(cam => (
-                    <option key={cam.port} value={cam.port}>
-                      {cam.model} ({cam.port})
-                    </option>
+                <optgroup label="Canon DSLR (USB tethering)">
+                  {cameraOptions.filter(option => option.kind === 'dslr').map(option => (
+                    <option key={option.key} value={option.key}>{option.label || 'Canon DSLR'} ({option.port === 'gphoto2:canon-eos-1200d' ? 'USB Mac' : option.port})</option>
                   ))}
                 </optgroup>
               </select>
-              <p style={styles.hint}>Pilih kamera utama yang akan digunakan booth ini.</p>
+              <p style={styles.hint}>Untuk EOS Webcam Utility, pilih Webcams. Setelah menyimpan Canon USB (Mac), lanjutkan dari pilihan frame untuk mulai live. Daftar ini hanya mengecek perangkat.</p>
+              {previewError && <p role="alert" style={styles.error}>{previewError}</p>}
+              {webcamError && <p role="status" style={styles.hint}>{webcamError}</p>}
+              {dslrStatus && <p role="status" style={styles.hint}>{dslrStatus}</p>}
+              {isWebcam && <button type="button" style={styles.changeBtn} onClick={() => setPreviewAttempt(value => value + 1)}>
+                {previewError ? 'Coba lagi' : 'Coba preview webcam'}
+              </button>}
+              <button type="button" style={styles.changeBtn} onClick={() => setHardwareAttempt(value => value + 1)}>Muat ulang daftar kamera</button>
             </div>
           </div>
 
@@ -286,7 +305,7 @@ export default function DeviceSetupModal({ onClose }) {
 
         <div style={styles.footer}>
           <button onClick={onClose} style={styles.btnCancel}>Cancel</button>
-          <button onClick={handleSave} style={styles.btnSave}>Save</button>
+          <button onClick={handleSave} disabled={loading} style={styles.btnSave}>Save</button>
         </div>
       </div>
     </div>

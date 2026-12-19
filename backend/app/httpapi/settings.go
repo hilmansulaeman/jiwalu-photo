@@ -14,10 +14,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	projectId := r.URL.Query().Get("projectId")
 	if projectId != "" {
 		p, found := s.store.GetProject(projectId)
-		if found {
-			writeJSON(w, http.StatusOK, response{Data: p.Settings})
+		if !found {
+			writeError(w, http.StatusNotFound, "Project not found.")
 			return
 		}
+		writeJSON(w, http.StatusOK, response{Data: p.Settings})
+		return
 	}
 
 	settings := s.store.GetDeviceSettings()
@@ -31,7 +33,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var newSettings map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&newSettings); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&newSettings); err != nil || newSettings == nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
@@ -39,15 +41,17 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	projectId := r.URL.Query().Get("projectId")
 	if projectId != "" {
 		p, found := s.store.GetProject(projectId)
-		if found {
-			p.Settings = newSettings
-			if err := s.store.UpdateProject(p); err != nil {
-				writeError(w, http.StatusInternalServerError, "Failed to save project settings: "+err.Error())
-				return
-			}
-			writeJSON(w, http.StatusOK, response{Data: newSettings})
+		if !found {
+			writeError(w, http.StatusNotFound, "Project not found.")
 			return
 		}
+		p.Settings = newSettings
+		if err := s.store.UpdateProject(p); err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to save project settings.")
+			return
+		}
+		writeJSON(w, http.StatusOK, response{Data: newSettings})
+		return
 	}
 
 	if err := s.store.UpdateDeviceSettings(newSettings); err != nil {

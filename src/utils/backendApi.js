@@ -24,7 +24,20 @@ export function getBackendApiUrl() {
   return BACKEND_API_URL;
 }
 
-export async function backendRequest(path, token, options = {}) {
+// When served as a kiosk, dashboard photo artwork and customer choices
+// must use the backend serving this very page, not another saved API override.
+export function getFramePhotoApiUrl() {
+  if (typeof window !== 'undefined' && (window.location.hostname === 'tauri.localhost' || window.location.protocol === 'tauri:')) {
+    return getConfiguredBackendApiUrl(import.meta.env.VITE_BACKEND_API_URL || BACKEND_API_URL);
+  }
+  if (useSameOriginBackend && typeof window !== 'undefined' &&
+      ['http:', 'https:'].includes(window.location.protocol) && window.location.hostname !== 'tauri.localhost') {
+    return window.location.origin;
+  }
+  return getBackendApiUrl();
+}
+
+export async function backendRequest(path, token, { apiBase, ...options } = {}) {
   const headers = {
     ...(options.body ? { 'Content-Type': 'application/json' } : {}),
     ...(options.sessionToken ? { 'x-session-token': options.sessionToken } : {}),
@@ -34,7 +47,7 @@ export async function backendRequest(path, token, options = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const response = await fetch(`${getBackendApiUrl()}${path}`, {
+  const response = await fetch(`${apiBase ?? getBackendApiUrl()}${path}`, {
     ...options,
     headers,
   });

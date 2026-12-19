@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"os"
 
 	"urbanmenphoto/backend/app/config"
 	"urbanmenphoto/backend/app/httpapi"
@@ -26,6 +27,12 @@ func main() {
 	}
 
 	server := httpapi.NewServer(cfg, appStore)
+	if addr := os.Getenv("JIWALU_LAN_GALLERY_ADDR"); addr != "" {
+		if err := server.StartLANGallery(addr, os.Getenv("JIWALU_LAN_GALLERY_SUBNET"),
+			os.Getenv("JIWALU_LAN_GALLERY_INTERFACE"), os.Getenv("JIWALU_LAN_GALLERY_KEY")); err != nil {
+			log.Printf("Wi-Fi gallery disabled: %v", err)
+		}
+	}
 	server.StartCleanupWorker()
 	addr := cfg.Host + ":" + cfg.Port
 

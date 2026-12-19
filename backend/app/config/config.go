@@ -15,6 +15,7 @@ type Config struct {
 	MidtransServerKey      string
 	MidtransClientKey      string
 	MidtransEnvironment    string
+	AllowPaymentSimulation bool
 	AllowedOrigins         []string
 	DatabaseURL            string
 	DataDir                string
@@ -35,6 +36,7 @@ type Config struct {
 	MaxBodyBytes           int64
 	CleanupIntervalMins    int
 	CanonBridgeURL         string
+	CameraProvider         string
 }
 
 const SessionRetentionDays = 7
@@ -54,6 +56,7 @@ func Load() Config {
 		MidtransServerKey:      os.Getenv("MIDTRANS_SERVER_KEY"),
 		MidtransClientKey:      os.Getenv("MIDTRANS_CLIENT_KEY"),
 		MidtransEnvironment:    getEnv("MIDTRANS_ENVIRONMENT", "sandbox"),
+		AllowPaymentSimulation: strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_PAYMENT_SIMULATION")), "true"),
 		AllowedOrigins:         splitCSV(os.Getenv("ALLOWED_ORIGINS")),
 		DatabaseURL:            os.Getenv("DATABASE_URL"),
 		DataDir:                getEnv("BACKEND_DATA_DIR", defaultDataDir),
@@ -73,6 +76,7 @@ func Load() Config {
 		AdminTokenTTLHrs:       getEnvInt("ADMIN_TOKEN_TTL_HOURS", 12),
 		MaxBodyBytes:           int64(getEnvInt("MAX_BODY_BYTES", 40*1024*1024)),
 		CleanupIntervalMins:    getEnvIntAllowZero("CLEANUP_INTERVAL_MINUTES", 60),
+		CameraProvider:         strings.ToLower(strings.TrimSpace(os.Getenv("BOOTH_CAMERA_PROVIDER"))),
 		CanonBridgeURL:         strings.TrimRight(getEnv("CANON_BRIDGE_URL", "http://127.0.0.1:8788"), "/"),
 	}
 }

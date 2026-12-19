@@ -11,8 +11,9 @@ import { getFrameSettings, saveFrameSettings } from '../utils/frameConfig.js';
 import { fetchCustomFrames, setCustomFrameDisabled, validateFrameConfig } from '../utils/customFrameConfig.js';
 import { FRAMES } from '../utils/photoConfig.js';
 import { BACKEND_API_URL, backendRequest, formatCurrency, formatDateTime, getBackendApiUrl, reportMonitoringError } from '../utils/backendApi.js';
-import { stopStream, listVideoDevices } from '../utils/camera.js';
-import { captureDslrPhoto, listDslrCameras } from '../utils/dslr.js';
+import { getCameraStreamForProfile, stopStream, listVideoDevices } from '../utils/camera.js';
+import { captureDslrPhoto, listDslrCameras, MAC_DSLR_SELECTOR } from '../utils/dslr.js';
+import useMacDslrPreview from '../utils/useMacDslrPreview.js';
 import { clearRecoveryHistory, getRecoveryHistory, getRecoverySession, removeRecoverySession, saveRecoverySession } from '../utils/sessionRecovery.js';
 import AdminOverview from './AdminOverview.jsx';
 import ProfileTab from './ProfileTab';
@@ -379,9 +380,19 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
   const [isUploadingCover, setIsUploadingCover] = useState(false);
   const previewVideoRef = useRef(null);
   const previewStreamRef = useRef(null);
+  const previewAttemptRef = useRef(0);
+  const dslrTestPending = useRef(false);
   const [previewImage, setPreviewImage] = useState('');
+  const { active: macPreviewActive, src: macPreviewSrc, error: macPreviewError, start: startMacPreview, stop: stopMacPreview } = useMacDslrPreview();
 
-  useEffect(() => () => stopStream(previewStreamRef.current), []);
+  useEffect(() => {
+    stopMacPreview();
+  }, [adminToken, projectId, stopMacPreview]);
+
+  useEffect(() => () => {
+    previewAttemptRef.current += 1;
+    stopStream(previewStreamRef.current);
+  }, []);
 
   useEffect(() => {
     const handleAfterPrint = () => setIsTestPrintActive(false);
@@ -423,24 +434,19 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
       setLastRefreshedCameraId(profile.id);
     }
     setCameraMessage('');
-    try {
-      const dslrs = await listDslrCameras();
-      setDslrCameras(dslrs);
-      try {
-        const cams = await listVideoDevices();
-        setWebcams(cams);
-      } catch (e) {
-        console.warn('Webcams not found or permission denied', e);
-      }
-      setCameraMessage(profile
-        ? `Kamera ${cameraNumber} diperbarui: ${dslrs.length} Canon DSLR terdeteksi dari Hardware Agent.`
-        : `${dslrs.length} Canon DSLR terdeteksi dari Hardware Agent.`);
-    } catch (err) {
-      setDslrCameras([]);
-      setCameraMessage(err.message || 'Hardware Agent tidak dapat membaca Canon DSLR.');
-    } finally {
-      if (profile) setRefreshingCameraId('');
-    }
+    const [dslrs, webcams] = await Promise.allSettled([listDslrCameras(), listVideoDevices()]);
+    const detectedDslrs = dslrs.status === 'fulfilled' && Array.isArray(dslrs.value) ? dslrs.value : [];
+    const detectedWebcams = webcams.status === 'fulfilled' ? webcams.value : [];
+    setDslrCameras(detectedDslrs);
+    setWebcams(detectedWebcams);
+    const dslrMessage = dslrs.status === 'fulfilled'
+      ? `${detectedDslrs.length} Canon DSLR terdeteksi.`
+      : dslrs.reason?.status === 503 ? dslrs.reason.message : 'Backend kamera USB belum dapat dihubungi.';
+    const webcamMessage = webcams.status === 'fulfilled'
+      ? `${detectedWebcams.length} webcam terdeteksi.`
+      : 'Daftar webcam tidak tersedia. Cek izin kamera di browser.';
+    setCameraMessage(`${profile ? `Kamera ${cameraNumber}: ` : ''}${dslrMessage} ${webcamMessage}`);
+    if (profile) setRefreshingCameraId('');
   };
 
   useEffect(() => {
@@ -448,6 +454,10 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
   }, []);
 
   const updateCameraProfile = (profileId, changes) => {
+    const sourceChanged = ['captureMode', 'deviceId', 'tetherPort'].some(field => field in changes);
+    if (profileId === previewCameraId && (sourceChanged || changes.enabled === false)) {
+      handleStopPreview();
+    }
     setSettings(prev => ({
       ...prev,
       cameraProfiles: (prev.cameraProfiles || []).map(profile => profile.id === profileId ? { ...profile, ...changes } : profile),
@@ -457,51 +467,85 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
   const getCameraProfileStatus = (profile) => {
     if (!profile.enabled) return { text: 'Nonaktif', color: '#6b7280', background: '#f3f4f6' };
     if ((profile.captureMode || 'dslr') === 'webcam') {
-      return profile.deviceId ? { text: 'Webcam siap digunakan', color: '#166534', background: '#dcfce7' } : { text: 'Pilih Webcam Device', color: '#92400e', background: '#fef3c7' };
+      if (!profile.deviceId && !profile.deviceLabel) return { text: 'Default kamera browser', color: '#92400e', background: '#fef3c7' };
+      return webcams.some(camera => camera.deviceId === profile.deviceId)
+        ? { text: 'Webcam terdeteksi', color: '#166534', background: '#dcfce7' }
+        : { text: 'Webcam belum terdeteksi. Coba preview atau pilih ulang.', color: '#991b1b', background: '#fee2e2' };
     }
     if (!profile.tetherPort) return { text: 'Pilih Canon DSLR', color: '#92400e', background: '#fef3c7' };
     return dslrCameras.some(camera => camera.port === profile.tetherPort)
-      ? { text: 'Canon DSLR terdeteksi dan siap memotret', color: '#166534', background: '#dcfce7' }
+      ? { text: 'Canon DSLR terdeteksi', color: '#166534', background: '#dcfce7' }
       : { text: 'Canon DSLR tidak terdeteksi', color: '#991b1b', background: '#fee2e2' };
   };
 
   const handleTestCamera = async (cameraId) => {
+    const cameraProfile = settings.cameraProfiles?.find(profile => profile.id === cameraId) || settings.cameraProfiles?.[0];
+    const isDslr = (cameraProfile?.captureMode || 'dslr') === 'dslr';
+    if (isDslr && (dslrTestPending.current || macPreviewActive)) return;
+    if (isDslr) dslrTestPending.current = true;
+    stopMacPreview();
+    const attempt = ++previewAttemptRef.current;
     setIsTestingCamera(true);
     setCameraMessage('');
     setPreviewImage('');
     stopStream(previewStreamRef.current);
+    previewStreamRef.current = null;
     try {
-      const cameraProfile = settings.cameraProfiles?.find(profile => profile.id === cameraId) || settings.cameraProfiles?.[0];
       setPreviewCameraId(cameraProfile?.id || '');
 
-      if ((cameraProfile?.captureMode || 'dslr') === 'webcam') {
-        if (!cameraProfile?.deviceId && !cameraProfile?.facingMode) throw new Error('Pilih Webcam Device terlebih dahulu.');
-
-        const constraints = {
-          video: cameraProfile?.deviceId ? { deviceId: { exact: cameraProfile.deviceId } } : { facingMode: cameraProfile?.facingMode || 'user' }
-        };
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (!isDslr) {
+        const { stream } = await getCameraStreamForProfile(cameraProfile);
+        if (attempt !== previewAttemptRef.current) {
+          stopStream(stream);
+          return;
+        }
+        listVideoDevices().then(devices => {
+          if (attempt === previewAttemptRef.current) setWebcams(devices);
+        }).catch(() => {});
         previewStreamRef.current = stream;
         if (previewVideoRef.current) {
           previewVideoRef.current.srcObject = stream;
-          previewVideoRef.current.play().catch(e => console.warn('Play interrupted', e));
+          await previewVideoRef.current.play();
         }
-        setCameraMessage(`Preview Webcam aktif.`);
+        if (attempt === previewAttemptRef.current) setCameraMessage('Preview Webcam aktif.');
         return;
       }
 
       if (!cameraProfile?.tetherPort) throw new Error('Pilih Canon DSLR terlebih dahulu.');
-      const result = await captureDslrPhoto(cameraProfile.tetherPort);
+      const result = await captureDslrPhoto(cameraProfile.tetherPort, { adminToken });
+      if (attempt !== previewAttemptRef.current) return;
       setPreviewImage(result.url);
       setCameraMessage(`Foto test ${cameraProfile.name || 'DSLR'} berhasil diambil.`);
     } catch (err) {
-      setCameraMessage(err.message || 'Kamera tidak bisa ditest.');
+      if (attempt === previewAttemptRef.current) {
+        stopStream(previewStreamRef.current);
+        previewStreamRef.current = null;
+        setCameraMessage(err.message || 'Kamera tidak bisa ditest.');
+      }
     } finally {
-      setIsTestingCamera(false);
+      if (isDslr) dslrTestPending.current = false;
+      if (attempt === previewAttemptRef.current) setIsTestingCamera(false);
     }
   };
 
+  const toggleMacPreview = (profile) => {
+    if (macPreviewActive) {
+      handleStopPreview();
+      return;
+    }
+    previewAttemptRef.current += 1;
+    stopStream(previewStreamRef.current);
+    previewStreamRef.current = null;
+    setCameraMessage('');
+    setPreviewImage('');
+    setPreviewCameraId(profile.id);
+    startMacPreview(profile.tetherPort, { adminToken });
+  };
+
   const handleStopPreview = () => {
+    stopMacPreview();
+    previewAttemptRef.current += 1;
+    setIsTestingCamera(false);
     stopStream(previewStreamRef.current);
     previewStreamRef.current = null;
     setPreviewCameraId('');
@@ -891,14 +935,14 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
                   style={{ width: '100%', boxSizing: 'border-box', marginBottom: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da' }}
                 />
                 <div style={{ marginBottom: '0.4rem', color: '#495057', fontWeight: 700, fontSize: '0.82rem' }}>Mode Kamera</div>
-                <select value={profile.captureMode || 'dslr'} onChange={(event) => updateCameraProfile(profile.id, { captureMode: event.target.value })} style={{ width: '100%', marginBottom: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da', background: 'white' }}>
+                <select value={profile.captureMode || 'dslr'} onChange={(event) => updateCameraProfile(profile.id, { captureMode: event.target.value, deviceId: '', deviceLabel: '', tetherPort: '', useBrowserDefault: false })} style={{ width: '100%', marginBottom: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da', background: 'white' }}>
                   <option value="dslr">DSLR (Canon EDSDK)</option>
                   <option value="webcam">Webcam (Browser / HP)</option>
                 </select>
 
                 {(profile.captureMode || 'dslr') === 'dslr' ? (
                   <>
-                    <div style={{ marginBottom: '0.4rem', color: '#495057', fontWeight: 700, fontSize: '0.82rem' }}>Canon DSLR melalui Camera Bridge (Zadig / WinUSB)</div>
+                    <div style={{ marginBottom: '0.4rem', color: '#495057', fontWeight: 700, fontSize: '0.82rem' }}>Canon DSLR via USB (gPhoto Mac atau EDSDK Windows)</div>
                     <select value={profile.tetherPort || ''} onChange={(event) => updateCameraProfile(profile.id, { tetherPort: event.target.value })} style={{ width: '100%', marginTop: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da', background: 'white' }}>
                       <option value="">Pilih DSLR dari Camera Agent</option>
                       {dslrCameras.map(camera => <option key={camera.port} value={camera.port}>{camera.model} — {camera.stable === false ? `${camera.port} (ID sementara)` : camera.port}</option>)}
@@ -907,9 +951,16 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
                 ) : (
                   <>
                     <div style={{ marginBottom: '0.4rem', color: '#495057', fontWeight: 700, fontSize: '0.82rem' }}>Pilih Webcam Device (Aktifkan Izin Kamera di Browser)</div>
-                    <select value={profile.deviceId || ''} onChange={(event) => updateCameraProfile(profile.id, { deviceId: event.target.value, deviceLabel: event.target.options[event.target.selectedIndex].text })} style={{ width: '100%', marginTop: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da', background: 'white' }}>
-                      <option value="">Default Kamera ({profile.facingMode === 'environment' ? 'Belakang' : 'Depan'})</option>
-                      {webcams.map(cam => <option key={cam.deviceId} value={cam.deviceId}>{cam.label}</option>)}
+                    <select value={profile.useBrowserDefault ? 'browser-default' : profile.deviceId || ''}
+                      onChange={event => {
+                        const useBrowserDefault = event.target.value === 'browser-default';
+                        const deviceId = useBrowserDefault ? '' : event.target.value;
+                        updateCameraProfile(profile.id, { deviceId, useBrowserDefault, deviceLabel: webcams.find(camera => camera.deviceId === deviceId)?.label || '' });
+                      }} style={{ width: '100%', marginTop: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da', background: 'white' }}>
+                      <option value="" disabled>Pilih Webcam</option>
+                      <option value="browser-default">Default Kamera ({profile.facingMode === 'environment' ? 'Belakang' : 'Depan'})</option>
+                      {profile.deviceId && !webcams.some(camera => camera.deviceId === profile.deviceId) && <option value={profile.deviceId} disabled>{profile.deviceLabel || 'Webcam tersimpan'} (ID tersimpan)</option>}
+                      {webcams.map((cam, index) => <option key={cam.deviceId} value={cam.deviceId}>{cam.label || `Kamera ${index + 1}`}</option>)}
                     </select>
                   </>
                 )}
@@ -944,17 +995,29 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
                     <button
                       type="button"
                       onClick={() => handleTestCamera(profile.id)}
-                      disabled={isTestingCamera}
+                      disabled={isTestingCamera || macPreviewActive}
                       style={{ width: '100%', padding: '0.85rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: isTestingCamera ? 'wait' : 'pointer', fontWeight: 'bold' }}
                     >
                       {isTestingCamera && previewCameraId === profile.id ? 'Menyalakan...' : `Test Kamera ${index + 1}`}
                     </button>
 
+                    {profile.captureMode === 'dslr' && profile.tetherPort === MAC_DSLR_SELECTOR && (
+                      <button type="button" disabled={isTestingCamera || (macPreviewActive && previewCameraId !== profile.id)
+                          || (!macPreviewActive && !dslrCameras.some(camera => camera.port === profile.tetherPort))}
+                        onClick={() => toggleMacPreview(profile)}
+                        style={{ marginTop: '.55rem', padding: '.55rem .85rem', borderRadius: '8px', border: '1px solid #8795a1', background: 'white', color: '#1f2937' }}>
+                        {macPreviewActive && previewCameraId === profile.id ? 'Stop live preview' : 'Mulai live preview'}
+                      </button>
+                    )}
                     {previewCameraId === profile.id && (
                       <div style={{ marginTop: '1rem' }}>
                         <div style={{ background: '#111827', borderRadius: '8px', minHeight: '180px', overflow: 'hidden', display: 'grid', placeItems: 'center', border: '1px solid #1f2937', marginBottom: '0.75rem' }}>
                           {previewImage ? (
                             <img src={previewImage} alt="Hasil foto" style={{ width: '100%', height: '100%', minHeight: '180px', objectFit: 'contain', display: 'block' }} />
+                          ) : macPreviewSrc ? (
+                            <img src={macPreviewSrc} alt="Live preview Canon USB" style={{ width: '100%', objectFit: 'contain', transform: profile.mirror ? 'scaleX(-1)' : undefined }} />
+                          ) : profile.captureMode === 'dslr' ? (
+                            <p style={{ color: '#e5e7eb', padding: '.75rem' }}>{macPreviewActive ? 'Menunggu frame Canon…' : 'Tidak ada preview aktif.'}</p>
                           ) : (
                             <video
                               ref={previewVideoRef}
@@ -972,6 +1035,7 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
                         >
                           Stop Preview
                         </button>
+                        {macPreviewError && <p role="alert" style={{ color: '#b91c1c' }}>{macPreviewError}</p>}
                         {cameraMessage && (
                           <div style={{ marginTop: '0.75rem', padding: '0.8rem', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e5e7eb', color: '#4b5563', fontSize: '0.82rem', lineHeight: 1.4 }}>
                             {cameraMessage}
@@ -1264,19 +1328,45 @@ function BoothHealthTab({ adminToken }) {
       nextItems.push(createHealthItem('admin', 'Admin Session', 'fail', err.message || 'Token admin tidak valid.'));
     }
 
-    try {
-      const cameras = await listDslrCameras();
-      const configured = (settings.cameraProfiles || []).filter(profile => profile.enabled);
-      const missing = configured.filter(profile => !profile.tetherPort || !cameras.some(camera => camera.port === profile.tetherPort));
-      const status = cameras.length === 0 ? 'fail' : (missing.length > 0 ? 'warn' : 'ok');
-      const detail = cameras.length === 0
-        ? 'Hardware Agent tidak mendeteksi Canon DSLR.'
-        : missing.length > 0
-          ? `${cameras.length} Canon DSLR terdeteksi, tetapi ${missing.length} posisi belum dipetakan.`
-          : `${cameras.length} Canon DSLR terdeteksi dan semua posisi aktif siap dipotret.`;
-      nextItems.push(createHealthItem('camera', 'Canon DSLR (EDSDK)', status, detail, `${configured.length} posisi aktif`));
-    } catch (err) {
-      nextItems.push(createHealthItem('camera', 'Canon DSLR (EDSDK)', 'fail', err.message || 'Tidak bisa membaca Canon EDSDK bridge.'));
+    const configured = (settings.cameraProfiles || []).filter(profile => profile.enabled);
+    const dslrProfiles = configured.filter(profile => profile.captureMode === 'dslr');
+    const webcamProfiles = configured.filter(profile => profile.captureMode === 'webcam');
+    if (!configured.length) {
+      nextItems.push(createHealthItem('camera', 'Kamera booth', 'warn', 'Tidak ada posisi kamera aktif. Aktifkan posisi kamera dari pengaturan booth.'));
+    }
+
+    if (webcamProfiles.length) {
+      try {
+        // Enumeration does not turn cameras on or ask for permission.
+        const devices = await listVideoDevices();
+        const deviceIds = new Set(devices.map(device => device.deviceId));
+        const missing = webcamProfiles.filter(profile => profile.deviceId
+          ? !deviceIds.has(profile.deviceId)
+          : Boolean(profile.deviceLabel) || !devices.length);
+        const detail = missing.length
+          ? `${missing.length} posisi webcam belum terlihat di daftar browser. Cek izin browser, lalu gunakan Test Kamera atau pilih ulang perangkat.`
+          : `${webcamProfiles.length} dari ${webcamProfiles.length} posisi webcam terdeteksi di daftar browser. Gunakan Test Kamera untuk memeriksa preview.`;
+        nextItems.push(createHealthItem('webcam', 'Webcam browser', missing.length ? 'warn' : 'ok', detail));
+      } catch {
+        nextItems.push(createHealthItem('webcam', 'Webcam browser', 'warn', 'Daftar webcam tidak dapat dibaca. Cek izin browser, lalu gunakan Test Kamera.'));
+      }
+    }
+
+    if (dslrProfiles.length) {
+      try {
+        const cameras = await listDslrCameras();
+        if (!Array.isArray(cameras)) throw new Error('Daftar Canon DSLR tidak valid.');
+        const ports = new Set(cameras.map(camera => camera.port));
+        const matched = dslrProfiles.filter(profile => profile.tetherPort && ports.has(profile.tetherPort)).length;
+        const detail = !cameras.length
+          ? 'Canon EDSDK Bridge tidak mendeteksi DSLR. Cek sambungan kamera di PC booth.'
+          : matched < dslrProfiles.length
+            ? `${matched} dari ${dslrProfiles.length} posisi DSLR terdeteksi. Cek port yang dipilih di pengaturan booth.`
+            : `${matched} dari ${dslrProfiles.length} posisi DSLR terdeteksi. Gunakan Test Kamera untuk memeriksa hasil foto.`;
+        nextItems.push(createHealthItem('dslr', 'Canon DSLR (EDSDK)', !cameras.length ? 'fail' : matched < dslrProfiles.length ? 'warn' : 'ok', detail));
+      } catch (err) {
+        nextItems.push(createHealthItem('dslr', 'Canon DSLR (EDSDK)', 'fail', err.message || 'Tidak bisa membaca Canon EDSDK bridge.'));
+      }
     }
 
     try {
@@ -5331,7 +5421,7 @@ export default function AdminDashboard() {
         return <AdminOverview sessions={sessions} />;
 
       case 'wallet':
-        return <WalletTab />;
+        return <WalletTab adminToken={adminToken} />;
 
       case 'profile':
         return <ProfileTab adminUser={adminUser} />;

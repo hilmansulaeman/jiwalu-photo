@@ -1,6 +1,6 @@
 export async function getCameraStream(cameraOptions = 'user') {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error('Browser ini belum mendukung akses kamera.');
+  if (!globalThis.navigator?.mediaDevices?.getUserMedia) {
+    throw new Error('Akses kamera perlu browser yang mendukung kamera di localhost atau HTTPS.');
   }
 
   const options = typeof cameraOptions === 'string'
@@ -25,48 +25,97 @@ export async function getCameraStream(cameraOptions = 'user') {
 }
 
 export async function listVideoDevices() {
-  if (!navigator.mediaDevices?.enumerateDevices) {
+  if (!globalThis.navigator?.mediaDevices?.enumerateDevices) {
     throw new Error('Browser ini belum mendukung daftar kamera.');
   }
 
   const devices = await navigator.mediaDevices.enumerateDevices();
   return devices
-    .filter(device => device.kind === 'videoinput')
-    .map((device, index) => ({
-      deviceId: device.deviceId,
-      label: device.label || `Camera ${index + 1}`,
-      groupId: device.groupId,
-    }));
+    .filter(device => device.kind === 'videoinput' && device.deviceId && !isDeviceAlias(device.deviceId))
+    .map(({ deviceId, label, groupId }) => ({ deviceId, label, groupId }));
 }
 
-// Virtual/mobile cameras can receive a new deviceId after reconnecting. Resolve
-// the saved label before falling back to the selected camera direction.
+const isDeviceAlias = id => id === 'default' || id === 'communications';
+const normalizeLabel = label => (label || '').trim().replace(/\s+/g, ' ').toLowerCase();
+const unavailable = () => new Error('Kamera yang dipilih tidak tersedia. Sambungkan kembali atau pilih ulang di Device Setup.');
+export const cameraDisconnectedMessage = 'Koneksi kamera terputus. Sambungkan kembali, lalu coba lagi.';
+
+function cameraAccessError(error) {
+  if (['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(error?.name)) {
+    return new Error('Izin kamera belum diberikan. Izinkan kamera untuk situs ini di browser, lalu coba lagi.');
+  }
+  if (['NotReadableError', 'TrackStartError', 'AbortError'].includes(error?.name)) {
+    return new Error('Kamera tidak dapat dibuka. Tutup aplikasi lain yang memakai kamera, lalu coba lagi.');
+  }
+  if (['NotFoundError', 'DevicesNotFoundError'].includes(error?.name)) {
+    return new Error('Kamera tidak terdeteksi. Periksa sambungan kamera, lalu coba lagi.');
+  }
+  return error;
+}
+
+function deviceCanChange(error) {
+  return ['NotFoundError', 'DevicesNotFoundError'].includes(error?.name)
+    || (['OverconstrainedError', 'ConstraintNotSatisfiedError'].includes(error?.name)
+      && (!error.constraint || error.constraint === 'deviceId'))
+    || error?.name === 'CameraDeviceMismatch';
+}
+
+function deviceMismatch() {
+  const error = unavailable();
+  error.name = 'CameraDeviceMismatch';
+  return error;
+}
+
+async function openProfileCamera(facingMode, deviceId, expectedLabel, recovered) {
+  const stream = await getCameraStream({ facingMode, deviceId });
+  try {
+    const track = stream.getVideoTracks?.()[0];
+    const actualId = track?.getSettings?.()?.deviceId || '';
+    const actualLabel = normalizeLabel(track?.label);
+    if (!track || track.readyState === 'ended') throw unavailable();
+    if (deviceId && ((actualId && actualId !== deviceId)
+      || (recovered && actualLabel && actualLabel !== expectedLabel)
+      || (!actualId && (recovered || !actualLabel || actualLabel !== expectedLabel)))) {
+      throw deviceMismatch();
+    }
+    return { stream, track, deviceId: actualId || deviceId, deviceLabel: track.label || '', recovered };
+  } catch (error) {
+    stopStream(stream);
+    throw error;
+  }
+}
+
+// Never open the default webcam for an explicitly configured profile. A device
+// ID may rotate, but only an unambiguous physical label may restore it.
 export async function getCameraStreamForProfile(profile = {}, fallbackFacingMode = 'user') {
   const facingMode = profile.facingMode || fallbackFacingMode;
   const requestedDeviceId = profile.deviceId || '';
+  const expectedLabel = normalizeLabel(profile.deviceLabel);
 
+  if ((!requestedDeviceId && !expectedLabel) || (requestedDeviceId && !isDeviceAlias(requestedDeviceId))) {
+    try {
+      return await openProfileCamera(facingMode, requestedDeviceId, expectedLabel, false);
+    } catch (error) {
+      if (!requestedDeviceId || !deviceCanChange(error)) throw cameraAccessError(error);
+    }
+  }
+
+  if (!expectedLabel) throw unavailable();
+  let devices;
   try {
-    const stream = await getCameraStream({ facingMode, deviceId: requestedDeviceId });
-    const track = stream.getVideoTracks?.()[0];
-    return {
-      stream,
-      deviceId: track?.getSettings?.().deviceId || requestedDeviceId,
-      deviceLabel: track?.label || profile.deviceLabel || '',
-      recovered: false,
-    };
-  } catch (initialError) {
-    if (!requestedDeviceId) throw initialError;
+    devices = await listVideoDevices();
+  } catch (error) {
+    throw cameraAccessError(error);
+  }
+  const matchingDevices = devices.filter(device => normalizeLabel(device.label) === expectedLabel);
+  if (matchingDevices.length !== 1 || matchingDevices[0].deviceId === requestedDeviceId) throw unavailable();
 
-    const devices = await listVideoDevices();
-    const matchingDevice = devices.find(device => device.label === profile.deviceLabel);
-    const stream = await getCameraStream({ facingMode, deviceId: matchingDevice?.deviceId || '' });
-    const track = stream.getVideoTracks?.()[0];
-    return {
-      stream,
-      deviceId: track?.getSettings?.().deviceId || matchingDevice?.deviceId || '',
-      deviceLabel: track?.label || matchingDevice?.label || profile.deviceLabel || '',
-      recovered: true,
-    };
+  const match = matchingDevices[0];
+  try {
+    const resolved = await openProfileCamera(facingMode, match.deviceId, expectedLabel, true);
+    return { ...resolved, deviceLabel: resolved.deviceLabel || match.label };
+  } catch (error) {
+    throw deviceCanChange(error) ? unavailable() : cameraAccessError(error);
   }
 }
 

@@ -40,14 +40,16 @@ type Session struct {
 }
 
 type Gallery struct {
-	SessionID     string       `json:"sessionId"`
-	Status        string       `json:"status"`
-	FinalImage    *StoredImage `json:"finalImage"`
-	AnimatedImage *StoredImage `json:"animatedImage,omitempty"`
-	Images        []string     `json:"images"`
-	DownloadURL   string       `json:"downloadUrl"`
-	ExpiresAt     time.Time    `json:"expiresAt"`
-	Expired       bool         `json:"expired"`
+	SessionID      string       `json:"sessionId"`
+	Status         string       `json:"status"`
+	FinalImage     *StoredImage `json:"finalImage"`
+	AnimatedImage  *StoredImage `json:"animatedImage,omitempty"`
+	Images         []string     `json:"images"`
+	DownloadURL    string       `json:"downloadUrl"`
+	ExpiresAt      time.Time    `json:"expiresAt"`
+	Expired        bool         `json:"expired"`
+	LiveImage      *StoredImage `json:"liveImage,omitempty"`
+	GalleryVersion int          `json:"galleryVersion,omitempty"`
 }
 
 type Message struct {
@@ -68,13 +70,13 @@ type AdminSessionDetail struct {
 }
 
 type Payment struct {
-	ID          string    `json:"id"`
-	SessionID   string    `json:"sessionId"`
-	Provider    string    `json:"provider"`
-	Amount      int64     `json:"amount"`
-	Currency    string    `json:"currency"`
-	Status      string    `json:"status"`
-	ProviderRef *string   `json:"providerRef,omitempty"`
+	ID             string    `json:"id"`
+	SessionID      string    `json:"sessionId"`
+	Provider       string    `json:"provider"`
+	Amount         int64     `json:"amount"`
+	Currency       string    `json:"currency"`
+	Status         string    `json:"status"`
+	ProviderRef    *string   `json:"providerRef,omitempty"`
 	SnapToken      *string   `json:"snapToken,omitempty"`
 	CheckoutURL    *string   `json:"checkoutUrl,omitempty"`
 	QRString       *string   `json:"qrString,omitempty"`
@@ -83,7 +85,7 @@ type Payment struct {
 	OriginalAmount int64     `json:"originalAmount"`
 	DiscountAmount int64     `json:"discountAmount"`
 	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 type PaymentLog struct {
@@ -169,7 +171,7 @@ type Stats struct {
 }
 
 type AdminUser struct {
-	ID           string    `json:"id"`
+	ID               string    `json:"id"`
 	Email            string    `json:"email"`
 	PasswordHash     string    `json:"passwordHash"`
 	Role             string    `json:"role"`
@@ -274,6 +276,8 @@ type FinalizeSessionRequest struct {
 	PrintImage    string   `json:"printImage"`
 	AnimatedImage string   `json:"animatedImage"`
 	Images        []string `json:"images"`
+	QRDeliveryID  string   `json:"qrDeliveryId,omitempty"`
+	LiveImage     string   `json:"liveImage,omitempty"`
 }
 
 type SendLinkRequest struct {
@@ -410,11 +414,11 @@ type PaymentKey struct {
 }
 
 type FrameGif struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	ImageURL     string    `json:"imageUrl"`
-	SlotJSON     string    `json:"slotJson"`
-	Active       bool      `json:"active"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	ImageURL  string    `json:"imageUrl"`
+	SlotJSON  string    `json:"slotJson"`
+	Active    bool      `json:"active"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
