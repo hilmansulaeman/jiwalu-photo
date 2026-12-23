@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"time"
 
 	"urbanmenphoto/backend/app/models"
 )
@@ -13,6 +15,8 @@ type Store interface {
 	FindSession(id string) (models.Session, bool)
 	InsertSession(session models.Session) error
 	UpdateSession(session models.Session) error
+	FinalizeSessionWithQRReceipt(models.Session, string) error
+	ReadIssuedGalleryQR(context.Context, string) (models.Session, string, error)
 	DeleteSession(id string) (models.Session, error)
 
 	InsertMessage(message models.Message) error
@@ -20,6 +24,9 @@ type Store interface {
 	MessagesBySession(sessionID string) []models.Message
 
 	ListPayments() []models.Payment
+	ListAdminPaymentRecords(context.Context) ([]models.PaymentLedgerRecord, error)
+	CapturedFrameBySession(context.Context, string) (models.CapturedFrame, bool, error)
+	RecordCapturedFrame(context.Context, string, time.Time, models.CapturedFrame) (models.CapturedFrame, error)
 	FindPayment(id string) (models.Payment, bool)
 	PaymentsBySession(sessionID string) []models.Payment
 	InsertPayment(payment models.Payment) error
@@ -29,6 +36,9 @@ type Store interface {
 	PaymentLogsByPayment(paymentID string) []models.PaymentLog
 
 	ListFrames() []models.Frame
+	ReadFrameCatalog(context.Context) ([]models.Frame, error)
+	PatchFrameMetadata(context.Context, string, *string, *bool) (models.Frame, error)
+	SaveFrameOrder(context.Context, []string, []string) ([]models.Frame, error)
 	UpsertFrame(frame models.Frame) error
 	DeleteFrame(id string) error
 
@@ -80,6 +90,8 @@ type Store interface {
 	UpsertSubscription(sub models.Subscription) error
 	DeleteSubscription(id string) error
 
+	ReadGifArtwork(context.Context) ([]models.FrameGif, error)
+	SaveGifArtwork(context.Context, string, *time.Time, string) (models.FrameGif, error)
 	ListFramesGif() []models.FrameGif
 	UpsertFrameGif(frame models.FrameGif) error
 	DeleteFrameGif(id string) error

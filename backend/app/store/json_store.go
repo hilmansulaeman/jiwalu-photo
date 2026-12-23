@@ -18,25 +18,28 @@ type JSONStore struct {
 }
 
 type database struct {
-	Sessions      []models.Session      `json:"sessions"`
-	Messages      []models.Message      `json:"messages"`
-	Payments      []models.Payment      `json:"payments"`
-	PaymentLogs   []models.PaymentLog   `json:"paymentLogs"`
-	Frames        []models.Frame        `json:"frames"`
-	Filters       []models.Filter       `json:"filters"`
-	Vouchers      []models.Voucher      `json:"vouchers"`
-	AdminUsers    []models.AdminUser    `json:"adminUsers"`
-	AdminTokens   []models.AdminToken   `json:"adminTokens"`
-	AuditLogs     []models.AuditLog     `json:"auditLogs"`
-	LoginAttempts  []models.LoginAttempt `json:"loginAttempts"`
-	LoginOTPs      []models.LoginOTP     `json:"loginOtps"`
-	WalletSettings models.WalletSettings `json:"walletSettings"`
-	Withdrawals    []models.Withdrawal   `json:"withdrawals"`
-	DeviceSettings map[string]any `json:"deviceSettings"`
-	Projects       []models.Project      `json:"projects"`
-	Subscriptions  []models.Subscription `json:"subscriptions"`
-	FramesGif      []models.FrameGif     `json:"framesGif"`
-	PaymentKey     models.PaymentKey     `json:"paymentKey"`
+	GalleryQRReceipts       map[string]string               `json:"galleryQrReceipts,omitempty"`
+	Sessions                []models.Session                `json:"sessions"`
+	Messages                []models.Message                `json:"messages"`
+	PaymentVoucherSnapshots map[string]string               `json:"paymentVoucherSnapshots,omitempty"`
+	CapturedFrames          map[string]models.CapturedFrame `json:"capturedFrames,omitempty"`
+	Payments                []models.Payment                `json:"payments"`
+	PaymentLogs             []models.PaymentLog             `json:"paymentLogs"`
+	Frames                  []models.Frame                  `json:"frames"`
+	Filters                 []models.Filter                 `json:"filters"`
+	Vouchers                []models.Voucher                `json:"vouchers"`
+	AdminUsers              []models.AdminUser              `json:"adminUsers"`
+	AdminTokens             []models.AdminToken             `json:"adminTokens"`
+	AuditLogs               []models.AuditLog               `json:"auditLogs"`
+	LoginAttempts           []models.LoginAttempt           `json:"loginAttempts"`
+	LoginOTPs               []models.LoginOTP               `json:"loginOtps"`
+	WalletSettings          models.WalletSettings           `json:"walletSettings"`
+	Withdrawals             []models.Withdrawal             `json:"withdrawals"`
+	DeviceSettings          map[string]any                  `json:"deviceSettings"`
+	Projects                []models.Project                `json:"projects"`
+	Subscriptions           []models.Subscription           `json:"subscriptions"`
+	FramesGif               []models.FrameGif               `json:"framesGif"`
+	PaymentKey              models.PaymentKey               `json:"paymentKey"`
 }
 
 func NewJSONStore(dataDir string) (*JSONStore, error) {
@@ -47,18 +50,18 @@ func NewJSONStore(dataDir string) (*JSONStore, error) {
 	store := &JSONStore{
 		path: filepath.Join(dataDir, "db.json"),
 		data: database{
-			Sessions:      []models.Session{},
-			Messages:      []models.Message{},
-			Payments:      []models.Payment{},
-			PaymentLogs:   []models.PaymentLog{},
-			Frames:        []models.Frame{},
-			Filters:       []models.Filter{},
-			Vouchers:      []models.Voucher{},
-			AdminUsers:    []models.AdminUser{},
-			AdminTokens:   []models.AdminToken{},
-			AuditLogs:     []models.AuditLog{},
-			LoginAttempts: []models.LoginAttempt{},
-			LoginOTPs:     []models.LoginOTP{},
+			Sessions:       []models.Session{},
+			Messages:       []models.Message{},
+			Payments:       []models.Payment{},
+			PaymentLogs:    []models.PaymentLog{},
+			Frames:         []models.Frame{},
+			Filters:        []models.Filter{},
+			Vouchers:       []models.Voucher{},
+			AdminUsers:     []models.AdminUser{},
+			AdminTokens:    []models.AdminToken{},
+			AuditLogs:      []models.AuditLog{},
+			LoginAttempts:  []models.LoginAttempt{},
+			LoginOTPs:      []models.LoginOTP{},
 			WalletSettings: models.WalletSettings{},
 			Withdrawals:    []models.Withdrawal{},
 			DeviceSettings: map[string]any{},
@@ -152,15 +155,36 @@ func (s *JSONStore) InsertSession(session models.Session) error {
 	return s.persist()
 }
 
-func (s *JSONStore) UpdateSession(session models.Session) error {
+func (s *JSONStore) UpdateSession(session models.Session) error { return s.updateSession(session, "") }
+
+func (s *JSONStore) FinalizeSessionWithQRReceipt(session models.Session, receipt string) error {
+	if !validGalleryReceipt(receipt) || session.Status != "finalized" {
+		return os.ErrInvalid
+	}
+	return s.updateSession(session, receipt)
+}
+
+func (s *JSONStore) updateSession(session models.Session, receipt string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	for index, item := range s.data.Sessions {
 		if item.ID == session.ID {
+			if receipt != "" {
+				if item.Status != "paid" || !time.Now().Before(item.ExpiresAt) || s.data.GalleryQRReceipts[item.ID] != "" {
+					return os.ErrInvalid
+				}
+				if s.data.GalleryQRReceipts == nil {
+					s.data.GalleryQRReceipts = make(map[string]string)
+				}
+				s.data.GalleryQRReceipts[item.ID] = receipt
+			}
 			s.data.Sessions[index] = session
 			if err := s.persist(); err != nil {
 				s.data.Sessions[index] = item
+				if receipt != "" {
+					delete(s.data.GalleryQRReceipts, item.ID)
+				}
 				return err
 			}
 			return nil
@@ -176,6 +200,8 @@ func (s *JSONStore) DeleteSession(id string) (models.Session, error) {
 	for index, session := range s.data.Sessions {
 		if session.ID == id || session.ShortCode == id {
 			s.data.Sessions = append(s.data.Sessions[:index], s.data.Sessions[index+1:]...)
+			delete(s.data.CapturedFrames, session.ID)
+			delete(s.data.GalleryQRReceipts, session.ID)
 			messages := make([]models.Message, 0, len(s.data.Messages))
 			for _, message := range s.data.Messages {
 				if message.SessionID != session.ID {
@@ -187,6 +213,8 @@ func (s *JSONStore) DeleteSession(id string) (models.Session, error) {
 			for _, payment := range s.data.Payments {
 				if payment.SessionID != session.ID {
 					payments = append(payments, payment)
+				} else {
+					delete(s.data.PaymentVoucherSnapshots, payment.ID)
 				}
 			}
 			s.data.Payments = payments
@@ -265,8 +293,26 @@ func (s *JSONStore) InsertPayment(payment models.Payment) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	priorPayments := s.data.Payments
+	priorSnapshot, hadSnapshot := s.data.PaymentVoucherSnapshots[payment.ID]
+	if payment.VoucherSnapshot != nil {
+		if s.data.PaymentVoucherSnapshots == nil {
+			s.data.PaymentVoucherSnapshots = map[string]string{}
+		}
+		s.data.PaymentVoucherSnapshots[payment.ID] = *payment.VoucherSnapshot
+	}
+	payment.VoucherSnapshot = nil
 	s.data.Payments = append([]models.Payment{payment}, s.data.Payments...)
-	return s.persist()
+	if err := s.persist(); err != nil {
+		s.data.Payments = priorPayments
+		if hadSnapshot {
+			s.data.PaymentVoucherSnapshots[payment.ID] = priorSnapshot
+		} else {
+			delete(s.data.PaymentVoucherSnapshots, payment.ID)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *JSONStore) UpdatePayment(payment models.Payment) error {
@@ -330,13 +376,23 @@ func (s *JSONStore) UpsertFrame(frame models.Frame) error {
 
 	for index, item := range s.data.Frames {
 		if item.ID == frame.ID {
+			frame.CreatedAt = item.CreatedAt
 			s.data.Frames[index] = frame
-			return s.persist()
+			if err := s.persist(); err != nil {
+				s.data.Frames[index] = item
+				return err
+			}
+			return nil
 		}
 	}
 
-	s.data.Frames = append([]models.Frame{frame}, s.data.Frames...)
-	return s.persist()
+	previous := s.data.Frames
+	s.data.Frames = append([]models.Frame{frame}, previous...)
+	if err := s.persist(); err != nil {
+		s.data.Frames = previous
+		return err
+	}
+	return nil
 }
 
 func (s *JSONStore) DeleteFrame(id string) error {
@@ -345,8 +401,15 @@ func (s *JSONStore) DeleteFrame(id string) error {
 
 	for i, frame := range s.data.Frames {
 		if frame.ID == id {
-			s.data.Frames = append(s.data.Frames[:i], s.data.Frames[i+1:]...)
-			return s.persist()
+			previous := s.data.Frames
+			next := make([]models.Frame, 0, len(previous)-1)
+			next = append(append(next, previous[:i]...), previous[i+1:]...)
+			s.data.Frames = next
+			if err := s.persist(); err != nil {
+				s.data.Frames = previous
+				return err
+			}
+			return nil
 		}
 	}
 	return nil

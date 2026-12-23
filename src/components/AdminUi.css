@@ -1,0 +1,456 @@
+/* A small Admin-only vocabulary for inline routes. No booth selectors. */
+.jiwalu-admin-shell .admin-ui-panel {
+  color: var(--admin-ink); background: var(--admin-surface);
+  min-width:0; padding:0;
+}
+.jiwalu-admin-shell .admin-ui-header {
+  display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap;
+  gap: .6rem 1rem; margin-bottom: 1.35rem; min-width: 0;
+}
+.jiwalu-admin-shell .admin-ui-header > div { min-width: 0; }
+.jiwalu-admin-shell .admin-ui-header :is(h1,h2) {
+  margin: 0; color: var(--admin-ink); font-size: clamp(1.35rem, 2.35vw, 2.05rem); font-weight: 650;
+  line-height: 1.14; letter-spacing: -.042em;
+}
+.jiwalu-admin-shell .admin-ui-header p {
+  margin: .3rem 0 0; color: var(--admin-muted); max-width: 75ch; font-size: .875rem; line-height: 1.45;
+}
+.jiwalu-admin-shell .admin-ui-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; min-width: 0;
+}
+.jiwalu-admin-shell .admin-ui-actions-end { justify-content: flex-end; }
+.jiwalu-admin-shell :is(.admin-ui-status,.admin-ui-mode) {
+  display: inline-flex; align-items: center; width: fit-content; max-width: 100%; min-height: 1.5rem;
+  padding: .1rem 0; gap:.35rem; color:var(--admin-control-muted,#414149); font-size:.78rem; font-weight:600; line-height:1.35;
+}
+.jiwalu-admin-shell .admin-ui-status { text-transform: capitalize; }
+.jiwalu-admin-shell .admin-ui-status::before { content:""; inline-size:.32rem; block-size:.32rem; flex:none; border-radius:50%; background:currentColor; }
+.jiwalu-admin-shell .admin-ui-mode { margin-bottom:.4rem; color:var(--admin-warning-text,#695221); }
+.jiwalu-admin-shell .admin-ui-status[data-tone="positive"] { color: var(--admin-success-text,#24563d); }
+.jiwalu-admin-shell .admin-ui-status[data-tone="attention"] { color: var(--admin-warning-text,#755321); }
+.jiwalu-admin-shell .admin-ui-status[data-tone="negative"] { color: var(--admin-error-text,#923a36); }
+.jiwalu-admin-shell .admin-ui-danger { color: var(--admin-control-danger,#a82d32); }
+.jiwalu-admin-shell .admin-ui-danger:not(:disabled):hover { background: var(--admin-error-bg,#fff2f2); color: var(--admin-error-text,#882228); }
+.jiwalu-admin-shell .admin-ui-table { border-block: 1px solid var(--admin-outline); }
+.jiwalu-admin-shell .admin-ui-table table { min-width: max-content; font-size: .875rem; }
+.jiwalu-admin-shell .admin-ui-table th {
+  background: var(--admin-sidebar,#f7f7f5); color: var(--admin-muted,#50584e) !important; font-size: .75rem !important; font-weight: 650;
+  letter-spacing: .01em !important; text-transform: none !important; text-align: start;
+}
+.jiwalu-admin-shell .admin-ui-table :is(th,td) { padding: .6rem .68rem !important; vertical-align: middle; }
+.jiwalu-admin-shell .admin-ui-table th:first-child, .jiwalu-admin-shell .admin-ui-table td:first-child { padding-inline-start: .8rem !important; }
+.jiwalu-admin-shell .admin-ui-table tbody tr:last-child { border-bottom: 0 !important; }
+.jiwalu-admin-shell .admin-record-number {
+  width:1%; text-align:end; font-size:.77rem; font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.jiwalu-admin-shell td.admin-record-number, .jiwalu-admin-shell .admin-record-stamp { color:var(--admin-muted, #555); }
+.jiwalu-admin-shell .admin-ui-table :is(th,td).admin-record-number { padding-inline-end:.4rem !important; }
+.jiwalu-admin-shell .admin-record-mobile-label { display:none; }
+.jiwalu-admin-shell .admin-audit-stamp { display:flex; align-items:baseline; flex-wrap:wrap; gap:.14rem .5rem; }
+.jiwalu-admin-shell .admin-record-stamp { font-size:.75rem; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.jiwalu-admin-shell .admin-ui-input, .admin-sign-in .admin-ui-input {
+  max-width: 100%; min-height: 2.45rem; padding: .45rem .65rem; color: var(--admin-surface-fg,#25252a);
+  border: 1px solid var(--admin-control-stroke,#d5d5da); border-radius: .45rem; background: var(--admin-input-bg,#fff);
+  font-size: .875rem; font-weight: 400;
+}
+.jiwalu-admin-shell .admin-ui-notice, .admin-sign-in .admin-ui-notice {
+  border-left: 2px solid var(--admin-control-stroke,#a1a1aa); border-radius: .25rem;
+  padding: .65rem .75rem; margin: .6rem 0; color: var(--admin-surface-fg,#414149); background: var(--admin-control-secondary,#f7f7f8);
+  font-size: .875rem; line-height: 1.45;
+}
+.jiwalu-admin-shell .admin-ui-notice[data-tone="positive"] { color: var(--admin-success-text,#166439); background: var(--admin-success-bg,#f0f9f3); border-color: var(--admin-success-line,#398254); }
+.jiwalu-admin-shell .admin-ui-notice[data-tone="negative"], .admin-sign-in .admin-ui-notice[data-tone="negative"] { color: var(--admin-error-text,#9f2727); background: var(--admin-error-bg,#fff3f3); border-color: var(--admin-error-line,#b55357); }
+.jiwalu-admin-shell .admin-ui-empty { padding: 1.3rem .75rem; margin: 0; color: var(--admin-muted); font-size: .875rem; }
+.jiwalu-admin-shell .admin-ui-list { margin: 0; padding: 0; list-style: none; }
+.jiwalu-admin-shell .admin-ui-list li {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .55rem 1rem;
+  border-top: 1px solid var(--admin-outline); padding: .8rem 0;
+}
+.jiwalu-admin-shell .admin-ui-list h3 { margin: 0; font-size: .9rem; color: var(--admin-ink); font-weight: 650; }
+.jiwalu-admin-shell .admin-ui-list p { margin: .2rem 0 0; max-width: 68ch; color: var(--admin-muted); font-size: .8rem; }
+.jiwalu-admin-shell .admin-ui-voucher-toolbar { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:.65rem; }
+.jiwalu-admin-shell .admin-ui-segment { display:flex; flex-wrap:wrap; padding:.2rem; gap:.12rem; border:1px solid var(--admin-outline); border-radius:.55rem; background:var(--admin-control-secondary,#f7f7f8); }
+.jiwalu-admin-shell .admin-ui-segment button { font-size:.82rem; color:var(--admin-muted); min-height:2.35rem; padding:.35rem .55rem; border-radius:.35rem; }
+.jiwalu-admin-shell .admin-ui-segment button span { font-size:.72rem; margin-inline-start:.25rem; }
+.jiwalu-admin-shell .admin-ui-segment button[aria-pressed="true"] { background:var(--admin-surface-bg,#fff); box-shadow:0 0 0 1px var(--admin-outline); color:var(--admin-ink); font-weight:650; }
+.jiwalu-admin-shell .admin-ui-table-summary { padding:.6rem .8rem; font-size:.8rem; color:var(--admin-muted); border-top:1px solid var(--admin-outline); }
+.jiwalu-admin-shell .admin-ui-camera-profile { border:1px solid var(--admin-outline); border-radius:.45rem; padding:clamp(.7rem,2vw,1rem); background:var(--admin-surface-bg,#fff); min-width:0; }
+.jiwalu-admin-shell .admin-ui-kiosk-section { margin-block-end:1rem; }
+@media (max-width: 540px) {
+  .jiwalu-admin-shell .admin-ui-actions > button { min-height:2.75rem; }
+  .jiwalu-admin-shell .admin-ui-segment button { min-height:2.75rem; }
+}
+
+.jiwalu-admin-shell .admin-ui-dialog { width:min(30rem,calc(100% - 1.5rem)); max-height:calc(100dvh - 1.5rem); margin:auto; padding:1rem; border:1px solid var(--admin-outline); border-radius:.65rem; background:var(--admin-surface-bg,#fff); color:var(--admin-ink); }
+.jiwalu-admin-shell .admin-ui-dialog::backdrop { background:var(--admin-overlay,#18181b88); }
+.jiwalu-admin-shell .admin-ui-dialog h2 { margin:0; font-size:1.15rem; font-weight:650; }
+.jiwalu-admin-shell .admin-ui-form-fields { display:grid; gap:.75rem; margin-block:1rem; }
+.jiwalu-admin-shell :is(.admin-ui-form-fields,.admin-ui-project-form) label { display:grid; gap:.35rem; min-width:0; flex:1; font-size:.875rem; font-weight:600; }
+.jiwalu-admin-shell .admin-ui-project-form { display:flex; align-items:end; flex-wrap:wrap; gap:.6rem; padding:.7rem; margin-bottom:.8rem; border:1px solid var(--admin-outline); border-radius:.45rem; }
+.jiwalu-admin-shell .admin-ui-project-list .admin-ui-project-identity { display:flex; align-items:center; gap:.55rem; min-width:0; }
+.jiwalu-admin-shell .admin-ui-project-identity img { width:2.6rem; height:2.6rem; object-fit:cover; border-radius:.35rem; border:1px solid var(--admin-outline); }
+.admin-sign-in {
+  display:grid; align-content:center; justify-items:center; min-height:100vh; min-height:100dvh;
+  position:relative; background:var(--admin-layout-surface,#fff); padding:3.75rem 1rem 1rem; color:var(--admin-surface-fg,#20211f);
+}
+.admin-sign-in-theme { position:absolute; inset-block-start:.75rem; inset-inline-end:.85rem; }
+.admin-sign-in .admin-sign-in-form {
+  width:min(100%,25rem); display:grid; gap:.75rem; padding:clamp(.55rem,2vw,1.2rem); background:transparent;
+}
+.admin-sign-in .admin-sign-in-form h1 { font-size:1.4rem; line-height:1.25; letter-spacing:-.025em; font-weight:650; margin:0; }
+.admin-sign-in .admin-sign-in-form p:not(:where([data-slot="alert"] *)) { color:var(--admin-control-muted,#5d6169); font-size:.875rem; line-height:1.45; margin:.3rem 0 0; }
+.admin-sign-in .admin-sign-in-form > img { height:3.1rem; max-width:100%; width:auto; object-fit:contain; justify-self:start; }
+.admin-sign-in .admin-sign-in-form label { display:grid; gap:.3rem; font-size:.875rem; font-weight:600; }
+.admin-sign-in .admin-ui-input { width:100%; min-height:2.65rem; }
+.admin-sign-in .admin-sign-in-provider { min-width:0; overflow:hidden; text-align:center; }
+.admin-sign-in .admin-sign-in-provider:has(#googleSignInBtn:empty) > span { display:none; }
+.admin-sign-in .admin-sign-in-provider > span { display:block; border-top:1px solid var(--admin-control-border,#e7e7e9); padding:.6rem 0; font-size:.8rem; color:var(--admin-control-muted,#5d6169); }
+.admin-sign-in .admin-sign-in-actions { display:flex; flex-wrap:wrap; gap:.4rem; }
+
+.jiwalu-admin-shell .admin-ui-status.normal-case { text-transform:none; }
+.jiwalu-admin-shell .admin-ui-recovery-grid { display:grid; grid-template-columns:minmax(10rem,1fr) minmax(0,2.1fr); gap: .9rem; align-items:start; }
+.jiwalu-admin-shell .admin-ui-recovery-detail { display:grid; grid-template-columns:minmax(8rem,1fr) minmax(0,1.5fr); gap:.85rem; align-items:start; }
+.jiwalu-admin-shell .admin-ui-record-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr)); gap:0 .8rem; border-top:1px solid var(--admin-outline); margin-bottom:1rem; }
+.jiwalu-admin-shell .admin-ui-record-grid div { padding:.6rem .05rem; border-bottom:1px solid var(--admin-outline); min-width:0; }
+.jiwalu-admin-shell .admin-ui-record-grid dt { font-size:.8rem; color:var(--admin-muted); }
+.jiwalu-admin-shell .admin-ui-record-grid dd { font-size:1.1rem; font-weight:650; margin:.15rem 0 0; }
+@media (max-width: 1000px) { .jiwalu-admin-shell .admin-ui-recovery-detail { grid-template-columns:minmax(0,1fr); } }
+@media (max-width: 520px) { .jiwalu-admin-shell .admin-ui-recovery-grid { grid-template-columns:minmax(0,1fr); } }
+
+.jiwalu-admin-shell .admin-ui-managed-dialog { padding:clamp(.9rem,3vw,1.35rem); overflow:auto; overscroll-behavior:contain; }
+.jiwalu-admin-shell .admin-ui-form-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.6rem; align-items:end; }
+.jiwalu-admin-shell .admin-ui-voucher-fields :is(input,select):not([type="checkbox"]) { width:100%; }
+.jiwalu-admin-shell .admin-ui-voucher-fields .admin-ui-form-checkbox { display:flex; align-items:center; gap:.4rem; align-self:stretch; }
+@media (max-width: 440px) { .jiwalu-admin-shell .admin-ui-form-pair { grid-template-columns:minmax(0,1fr); } }
+
+.jiwalu-admin-shell .admin-ui-project-activation {
+  display:flex; flex-wrap:wrap; justify-content:space-between; align-items:start; gap:.65rem 1rem;
+  border-block:1px solid var(--admin-outline); margin-bottom:.65rem; padding:.7rem 0;
+}
+.jiwalu-admin-shell .admin-ui-project-activation h2 { font-size:.85rem; color:var(--admin-muted); font-weight:600; }
+.jiwalu-admin-shell .admin-ui-project-activation p { font-size:1rem; font-weight:650; }
+.jiwalu-admin-shell .admin-ui-project-activation small { color:var(--admin-muted); font-size:.8rem; }
+.jiwalu-admin-shell .admin-ui-project-confirm { margin:.6rem 0 .85rem; font-size:.9rem; line-height:1.5; }
+.jiwalu-admin-shell .admin-ui-button-cancel { padding:.45rem .8rem; min-height:2.25rem; border:1px solid var(--admin-outline); border-radius:.5rem; font-size:.875rem; }
+
+
+.jiwalu-admin-shell .admin-ops { width:100%; max-width:71rem; min-width:0; }
+.jiwalu-admin-shell .admin-ops-sheet { margin-bottom:1rem; border-top:1px solid var(--admin-outline); }
+.jiwalu-admin-shell .admin-ops-sheet-head {
+  display:flex; min-width:0; justify-content:space-between; align-items:center; gap:.25rem .75rem; padding:.5rem 0;
+}
+.jiwalu-admin-shell .admin-ops-sheet-head h2 { color:var(--admin-ink); font-size:1.03rem; font-weight:650; }
+.jiwalu-admin-shell .admin-ops-sheet-head .admin-ui-mode { display:block; margin:0; min-height:0; }
+.jiwalu-admin-shell .admin-ops-row {
+  display:grid; grid-template-columns:minmax(9rem,.7fr) minmax(0,2fr) auto; align-items:baseline;
+  min-width:0; gap:.3rem 1rem; padding:.6rem .12rem; border-top:1px solid var(--admin-outline);
+}
+.jiwalu-admin-shell .admin-ops-row dt { font-size:.86rem; font-weight:650; color:var(--admin-ink); }
+.jiwalu-admin-shell .admin-ops-row dd { margin:0; min-width:0; font-size:.84rem; color:var(--admin-muted); }
+.jiwalu-admin-shell .admin-ops-row dd > p { margin:.15rem 0 0; line-height:1.38; }
+.jiwalu-admin-shell .admin-ops-row dd > .admin-ops-time { font-size:.73rem; }
+.jiwalu-admin-shell .admin-ops-row-action { align-self:center; }
+.jiwalu-admin-shell .admin-ops-footer {
+  display:flex; flex-wrap:wrap; gap:.2rem 1rem; align-items:baseline; justify-content:space-between;
+  border-top:1px solid var(--admin-outline); color:var(--admin-muted); font-size:.78rem; padding:.35rem 0;
+}
+.jiwalu-admin-shell .admin-ops-footer nav { display:flex; flex-wrap:wrap; gap:0 .8rem; }
+.jiwalu-admin-shell .admin-ops-footer button { min-height:2.35rem; text-decoration:underline; text-underline-offset:.18em; }
+.jiwalu-admin-shell .admin-ops-footer button:hover { color:var(--admin-ink); }
+.jiwalu-admin-shell .admin-settings-help { font-size:.8rem; color:var(--admin-muted); }
+.jiwalu-admin-shell .admin-settings-section {
+  display:grid; grid-template-columns:minmax(9rem,.65fr) minmax(0,2fr); gap:.6rem 1.45rem;
+  align-items:start; padding:1.1rem 0; border-top:1px solid var(--admin-outline);
+}
+.jiwalu-admin-shell .admin-settings-section-label h3 { font-size:1rem; color:var(--admin-ink); font-weight:650; margin:0; }
+.jiwalu-admin-shell .admin-settings-section-label p { max-width:25ch; color:var(--admin-muted); font-size:.8rem; margin:.25rem 0 0; line-height:1.4; }
+.jiwalu-admin-shell .admin-ui-kiosk summary { scroll-margin-top:calc(var(--header-height) + .65rem); }
+.jiwalu-admin-shell .admin-settings-fields { min-width:0; width:100%; max-width:58rem; }
+.jiwalu-admin-shell .admin-settings-timers { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.55rem .8rem; }
+.jiwalu-admin-shell .admin-settings-timers p { color:var(--admin-muted) !important; margin:.2rem 0 0 !important; }
+.jiwalu-admin-shell .admin-settings-camera-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.85rem 1.25rem; }
+.jiwalu-admin-shell .admin-ui-camera-profile { border:0; border-top:1px solid var(--admin-outline); border-radius:0; padding:.6rem 0; min-width:0; }
+.jiwalu-admin-shell .admin-settings-camera-test { border-top:1px solid var(--admin-outline); padding-top:.55rem; margin-top:.65rem; }
+.jiwalu-admin-shell .admin-settings-network { border-top:1px solid var(--admin-outline); padding:.1rem 0; }
+.jiwalu-admin-shell .admin-settings-network-body { margin:.35rem 0 1rem; max-width:55rem; }
+.jiwalu-admin-shell .admin-settings-url-action { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.4rem; }
+.jiwalu-admin-shell .admin-settings-save { border-top:1px solid var(--admin-outline); padding:1rem 0 0; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+.jiwalu-admin-shell .admin-settings-save-scope { margin:0; max-width:100%; color:var(--admin-muted); font-size:.8rem; }
+.jiwalu-admin-shell .admin-settings-save > [role="status"] { flex-basis:100%; }
+.jiwalu-admin-shell .admin-ui-kiosk :is(input:not([type=checkbox]):not([type=file]),select) {
+  padding:.43rem .55rem !important; min-height:2.42rem; border-color:var(--admin-control-stroke,#d8dcd5) !important; border-radius:.32rem !important; font-size:.875rem !important;
+}
+.jiwalu-admin-shell .admin-ui-kiosk label { font-weight:600 !important; color:var(--admin-surface-fg,#343a33) !important; margin-bottom:.28rem !important; }
+.jiwalu-admin-shell .admin-ui-kiosk input[readonly] { background:var(--admin-control-secondary,#f6f7f4) !important; }
+@media (max-width:900px) {
+  .jiwalu-admin-shell .admin-settings-section { grid-template-columns:minmax(0,1fr); }
+  .jiwalu-admin-shell .admin-settings-section-label p { max-width:55ch; }
+}
+@media (max-width:570px) {
+  .jiwalu-admin-shell .admin-ops-sheet-head { flex-wrap:wrap; }
+  .jiwalu-admin-shell .admin-ops-row { grid-template-columns:minmax(0,1fr); padding:.5rem 0; gap:.16rem; }
+  .jiwalu-admin-shell .admin-ops-row dd > p { margin:0 0 .12rem; }
+  .jiwalu-admin-shell .admin-ops-row-action { margin-top:.24rem !important; }
+  .jiwalu-admin-shell .admin-settings-camera-grid { grid-template-columns:minmax(0,1fr); }
+  .jiwalu-admin-shell .admin-settings-timers { grid-template-columns:minmax(0,1fr); }
+  .jiwalu-admin-shell .admin-ops-footer button { min-height:2.75rem; }
+}
+
+
+.jiwalu-admin-shell .admin-session-toolbar, .jiwalu-admin-shell .admin-ui-data-toolbar {
+  display:flex; flex-wrap:wrap; align-items:end; gap:.4rem .65rem; min-width:0;
+  padding:.5rem 0 .7rem; border-top:1px solid var(--admin-outline);
+}
+.jiwalu-admin-shell .admin-transaction-toolbar {
+  display:grid;
+  grid-template-columns:minmax(0,12rem) max-content;
+  justify-content:start;
+  align-items:center;
+}
+.jiwalu-admin-shell .admin-transaction-toolbar :is(select,button) { min-height:2.5rem; }
+@media (max-width:520px), (pointer:coarse) {
+  .jiwalu-admin-shell .admin-transaction-toolbar :is(select,button) { min-height:2.75rem; }
+}
+@media (max-width:260px) {
+  .jiwalu-admin-shell .admin-transaction-toolbar { grid-template-columns:minmax(0,12rem); justify-items:start; }
+}
+.jiwalu-admin-shell .admin-payment-filter-field {
+  display:grid; gap:.16rem; min-width:0; font-size:.79rem; font-weight:600;
+}
+.jiwalu-admin-shell .admin-payment-search { flex:0 1 16rem; }
+.jiwalu-admin-shell .admin-payment-status { flex:0 1 12rem; }
+.jiwalu-admin-shell .admin-payment-filters > button { min-height:2.45rem; }
+@media (max-width:520px) {
+  .jiwalu-admin-shell .admin-payment-filters {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+  .jiwalu-admin-shell .admin-payment-filters :is(input,select,button) { min-height:2.75rem; }
+}
+.jiwalu-admin-shell .admin-session-field { min-width:0; display:grid; gap:.16rem; font-size:.79rem; font-weight:600; }
+.jiwalu-admin-shell .admin-session-field:first-child { flex:0 1 16rem; }
+.jiwalu-admin-shell .admin-session-field input { width:100%; }
+.jiwalu-admin-shell .admin-session-queue { min-width:0; }
+.jiwalu-admin-shell .admin-session-ledger { border-bottom:0; }
+.jiwalu-admin-shell .admin-session-ledger table { width:100%; border-collapse:collapse; }
+.jiwalu-admin-shell .admin-session-ledger tbody tr { border-top:1px solid var(--admin-outline); }
+.jiwalu-admin-shell .admin-session-ledger th.admin-session-code { background:var(--admin-surface-bg,#fff); color:var(--admin-ink) !important; text-align:start; font-size:.88rem !important; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; }
+.jiwalu-admin-shell .admin-session-ledger .admin-session-action-head { text-align:end; }
+.jiwalu-admin-shell .admin-session-detail .admin-ui-actions { justify-content:flex-end; }
+.jiwalu-admin-shell .admin-session-state p, .jiwalu-admin-shell .admin-session-time { margin:0; font-size:.8rem; color:var(--admin-muted); }
+.jiwalu-admin-shell .admin-session-thumbs { display:flex; align-items:center; gap:.3rem; font-size:.75rem; }
+.jiwalu-admin-shell .admin-session-thumbs img { inline-size:2.1rem; block-size:2.1rem; object-fit:cover; border-radius:.18rem; }
+.jiwalu-admin-shell .admin-ui-inline-counts { display:flex; flex-wrap:wrap; gap:.2rem 1.3rem; padding:.55rem 0; border-top:1px solid var(--admin-outline); font-size:.85rem; }
+.jiwalu-admin-shell .admin-ui-inline-counts > div { display:flex; align-items:baseline; gap:.38rem; }
+.jiwalu-admin-shell .admin-ui-inline-counts dt { color:var(--admin-muted); }
+.jiwalu-admin-shell .admin-ui-inline-counts dd { font-weight:650; font-variant-numeric:tabular-nums; }
+.jiwalu-admin-shell .admin-ui-audit-toolbar {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr)); gap:.45rem;
+  padding:.6rem 0; border-block:1px solid var(--admin-outline);
+}
+.jiwalu-admin-shell .admin-ui-audit-date-label { display:grid; gap:.15rem; min-width:0; color:var(--admin-muted); font-size:.75rem; }
+.jiwalu-admin-shell .admin-ui-audit-toolbar :is(input,select,button) { min-width:0; min-height:2.44rem; max-width:100%; padding:.3rem .45rem !important; font-size:.8rem; }
+.jiwalu-admin-shell .admin-ui-audit-rows { display:grid; gap:0; }
+.jiwalu-admin-shell .admin-audit-row {
+  display:grid; width:100%; grid-template-columns:minmax(6.5rem,10rem) minmax(0,1fr) auto;
+  text-align:start; align-items:center; gap:.45rem; padding:.55rem .3rem; border-bottom:1px solid var(--admin-outline);
+}
+.jiwalu-admin-shell .admin-audit-row[aria-pressed=true] { background:var(--admin-hover); }
+.jiwalu-admin-shell .admin-ui-audit > aside { box-shadow:none; }
+.jiwalu-admin-shell .admin-ui-voucher-toolbar { margin:.2rem 0 .45rem; }
+.jiwalu-admin-shell .admin-ui-segment { background:none; border:0; border-radius:0; padding:0; gap:.75rem; }
+.jiwalu-admin-shell .admin-ui-segment button { padding:.35rem .05rem; border-radius:0; border-bottom:2px solid transparent; }
+.jiwalu-admin-shell .admin-ui-segment button[aria-pressed="true"] { border-color:var(--admin-ink); box-shadow:none; }
+@media (max-width:620px) {
+  .jiwalu-admin-shell .admin-session-toolbar { align-items:stretch; display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); }
+  .jiwalu-admin-shell .admin-session-field select { width:100%; }
+  .jiwalu-admin-shell .admin-session-ledger table { display:block; min-width:0; }
+  .jiwalu-admin-shell .admin-session-ledger thead { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap; }
+  .jiwalu-admin-shell .admin-session-ledger tbody { display:block; }
+  .jiwalu-admin-shell .admin-session-ledger tbody tr {
+    display:grid; grid-template-columns:max-content minmax(0,1fr) minmax(0,auto); gap:.15rem .36rem; padding:.6rem .08rem;
+    grid-template-areas:"number code status" "time time status" "thumbs thumbs thumbs" "detail detail detail";
+  }
+  .jiwalu-admin-shell .admin-session-ledger tbody tr:first-child { border-top:0; }
+  .jiwalu-admin-shell .admin-session-ledger :is(th,td) { display:block; padding:0 !important; }
+  .jiwalu-admin-shell .admin-session-ledger td.admin-record-number {
+    grid-area:number; width:auto; text-align:start; align-self:baseline; padding-inline-end:0 !important;
+  }
+  .jiwalu-admin-shell .admin-session-ledger .admin-record-mobile-label { display:inline; }
+  .jiwalu-admin-shell .admin-session-ledger th.admin-session-code { padding-inline-start:0 !important; }
+  .jiwalu-admin-shell .admin-session-code { grid-area:code; overflow-wrap:anywhere; }
+  .jiwalu-admin-shell .admin-session-time { grid-area:time; }
+  .jiwalu-admin-shell .admin-session-state { grid-area:status; justify-self:end; text-align:end; }
+  .jiwalu-admin-shell .admin-session-photocell { grid-area:thumbs; }
+  .jiwalu-admin-shell .admin-session-photocell[data-empty=true] { display:none; }
+  .jiwalu-admin-shell .admin-session-detail { grid-area:detail; }
+  .jiwalu-admin-shell .admin-session-detail .admin-ui-actions { justify-content:flex-start; gap:.35rem; margin:.3rem 0 0; }
+  .jiwalu-admin-shell .admin-session-detail :is(a,button) { min-height:2.75rem; }
+}
+
+@media (max-width:620px) { .jiwalu-admin-shell .admin-session-ledger tbody tr > th:first-child { padding-inline-start:0!important; } }
+
+/* Photo comparison is scoped to Admin, not to customer frame and result views. */
+.jiwalu-admin-shell .admin-filter-page { container: admin-filter / inline-size; }
+.jiwalu-admin-shell .admin-filter-page .admin-ui-header { align-items:center; margin-bottom:.42rem; }
+.jiwalu-admin-shell .admin-filter-page .admin-ui-header h1 { font-size:1.55rem; letter-spacing:-.035em; }
+.jiwalu-admin-shell .admin-filter-sample-info {
+  display:flex; flex-wrap:wrap; justify-content:space-between; gap:.2rem .75rem; margin-bottom:.9rem;
+  font-size:.77rem; color:var(--admin-muted); line-height:1.45;
+}
+.jiwalu-admin-shell .admin-filter-sample-info p { margin:0; }
+.jiwalu-admin-shell .admin-filter-sample-info p:empty { display:none; }
+.jiwalu-admin-shell .admin-filter-grid {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:.85rem; margin:0; padding:0; list-style:none;
+}
+@container admin-filter (min-width:35rem) {
+  .jiwalu-admin-shell .admin-filter-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@container admin-filter (min-width:53rem) {
+  .jiwalu-admin-shell .admin-filter-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+.jiwalu-admin-shell .admin-filter-card {
+  min-width:0; margin:0; padding:clamp(.55rem,1vw,.8rem);
+  background:var(--admin-surface); border:1px solid var(--admin-outline); border-radius:.6rem;
+}
+.jiwalu-admin-shell .admin-filter-card figcaption {
+  margin:0 0 .52rem; color:var(--admin-ink); font-size:.875rem; font-weight:600; line-height:1.35;
+}
+.jiwalu-admin-shell .admin-filter-photo {
+  width:100%; aspect-ratio:4 / 3; display:grid; place-items:center;
+  background:var(--admin-sidebar); border-radius:.25rem; overflow:hidden;
+}
+.jiwalu-admin-shell .admin-filter-photo canvas { display:block; width:100%; height:100%; }
+.jiwalu-admin-shell .admin-filter-photo [hidden] { display:none; }
+.jiwalu-admin-shell .admin-filter-photo span { color:var(--admin-muted); font-size:.8rem; padding:.5rem; text-align:center; }
+.jiwalu-admin-shell .admin-filter-legacy { margin-top:1rem; padding-block:.35rem; border-top:1px solid var(--admin-outline); }
+.jiwalu-admin-shell .admin-filter-legacy > button { min-height:2.75rem; }
+.jiwalu-admin-shell .admin-filter-legacy :is(p,ul) { font-size:.8125rem; line-height:1.45; color:var(--admin-muted); margin:.6rem 0; }
+.jiwalu-admin-shell .admin-filter-legacy li { overflow-wrap:anywhere; list-style:disc inside; }
+.jiwalu-admin-shell fieldset.admin-ui-voucher-fields { border:0; padding:0; min-width:0; }
+
+/* Payment ledger: desktop columns, readable compact records when space is tight. */
+.jiwalu-admin-shell .admin-payment-ledger { container: admin-payments / inline-size; }
+.jiwalu-admin-shell .admin-payment-draft-note { margin:.12rem 0 .6rem; color:var(--admin-muted); font-size:.78rem; }
+.jiwalu-admin-shell .admin-payments-table :is(th,td) { white-space:normal; }
+.jiwalu-admin-shell .admin-payments-table table { width:100%; min-width:0; table-layout:fixed; }
+.jiwalu-admin-shell .admin-payments-table tr { border-color:var(--admin-outline); }
+.jiwalu-admin-shell .admin-payments-table thead th:first-child { width:3.4rem; }
+.jiwalu-admin-shell .admin-payments-table thead th:nth-child(3) { width:17%; }
+.jiwalu-admin-shell .admin-payments-table thead th:nth-child(4) { width:12%; }
+.jiwalu-admin-shell .admin-payments-table thead th:nth-child(5) { width:12%; }
+.jiwalu-admin-shell .admin-payments-table thead th:nth-child(6) { width:14%; }
+.jiwalu-admin-shell .admin-payments-table thead th:nth-child(7) { width:14%; }
+.jiwalu-admin-shell .admin-payments-table thead th:nth-child(8) { width:5.65rem; }
+.jiwalu-admin-shell .admin-payments-table tbody th.admin-payment-reference { background:transparent; color:var(--admin-ink) !important; }
+.jiwalu-admin-shell .admin-payment-reference code { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.8rem; }
+.jiwalu-admin-shell .admin-payment-state .admin-ui-status { min-height:0; }
+.jiwalu-admin-shell .admin-payment-muted, .jiwalu-admin-shell .admin-payment-clock { font-size:.78rem; color:var(--admin-muted); line-height:1.4; }
+.jiwalu-admin-shell .admin-payment-state .admin-payment-muted { display:block; }
+.jiwalu-admin-shell .admin-payments-table .admin-payment-value {
+  text-align:end; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+.jiwalu-admin-shell .admin-payment-mobile-label { display:none; }
+.jiwalu-admin-shell .admin-payments-table .admin-payment-action { text-align:end; }
+@container admin-payments (max-width:58rem) {
+  .jiwalu-admin-shell .admin-payments-table { overflow:visible; }
+  .jiwalu-admin-shell .admin-payments-table :is(table,tbody) { display:block; }
+  .jiwalu-admin-shell .admin-payments-table thead {
+    position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap;
+  }
+  .jiwalu-admin-shell .admin-payments-table tbody tr {
+    display:grid; grid-template-columns:max-content minmax(0,1fr) minmax(0,.78fr);
+    grid-template-areas:"number payment value" ". state value" ". voucher frame" ". time action";
+    align-items:start; gap:.18rem .6rem; padding:.65rem .22rem .55rem; border-bottom:1px solid var(--admin-outline);
+  }
+  .jiwalu-admin-shell .admin-payments-table tbody :is(th,td) { display:block; padding:0 !important; min-width:0; }
+  .jiwalu-admin-shell .admin-payments-table tbody td.admin-record-number { grid-area:number; width:auto; }
+  .jiwalu-admin-shell .admin-payment-reference { grid-area:payment; font-weight:650; }
+  .jiwalu-admin-shell .admin-payment-value { grid-area:value; }
+  .jiwalu-admin-shell .admin-payment-mobile-label { display:block; }
+  .jiwalu-admin-shell .admin-payment-state { grid-area:state; }
+  .jiwalu-admin-shell .admin-payment-clock { grid-area:time; align-self:center; }
+  .jiwalu-admin-shell .admin-payment-action { grid-area:action; }
+  .jiwalu-admin-shell .admin-payment-action button { min-height:2.75rem; padding-inline:.55rem; }
+}
+.jiwalu-admin-shell .admin-payment-detail {
+  width:min(35rem,calc(100% - 1.5rem)); max-width:none; max-height:calc(100dvh - 1.5rem);
+  padding:clamp(.95rem,3vw,1.5rem); overflow:auto; overscroll-behavior:contain; text-align:start;
+}
+.jiwalu-admin-shell .admin-payment-detail[data-slot="dialog-content"] > [data-slot="dialog-header"] {
+  padding-inline-end:3rem; text-align:start;
+}
+@media (max-width:420px) {
+  .jiwalu-admin-shell .admin-payment-detail[data-slot="dialog-content"] > [data-slot="dialog-header"] { padding-inline-end:0; gap:.38rem; }
+  .jiwalu-admin-shell .admin-payment-detail [data-slot="dialog-title"] {
+    display:flex; align-items:center; min-height:2.4rem; padding-inline-end:3.25rem;
+  }
+}
+.jiwalu-admin-shell .admin-payment-detail [data-slot="dialog-close"] {
+  display:grid; place-items:center; width:2.75rem; height:2.75rem; inset-block-start:.45rem; inset-inline-end:.45rem;
+}
+.jiwalu-admin-shell .admin-payment-detail-summary {
+  display:flex; align-items:start; justify-content:space-between; flex-wrap:wrap; gap:.55rem 1.15rem;
+  padding:.7rem .8rem; border:1px solid var(--admin-outline); border-radius:.5rem; background:var(--admin-sidebar);
+}
+.jiwalu-admin-shell .admin-payment-detail-summary .admin-payment-muted { display:block; margin-bottom:.08rem; }
+.jiwalu-admin-shell .admin-payment-detail-summary strong { font-size:1.35rem; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.jiwalu-admin-shell .admin-payment-detail-summary > div { min-width:0; }
+.jiwalu-admin-shell .admin-payment-detail-facts { margin:0; font-size:.85rem; line-height:1.4; }
+.jiwalu-admin-shell .admin-payment-detail-facts > div {
+  display:grid; grid-template-columns:minmax(0,.86fr) minmax(0,2fr); gap:.22rem .65rem;
+  padding:.46rem 0; border-bottom:1px solid var(--admin-outline);
+}
+.jiwalu-admin-shell .admin-payment-detail-facts :is(dt,small), .jiwalu-admin-shell .admin-payment-timeline li span { color:var(--admin-muted); }
+.jiwalu-admin-shell .admin-payment-detail-facts dd { margin:0; overflow-wrap:anywhere; }
+.jiwalu-admin-shell .admin-payment-detail-facts small { display:block; font-size:.75rem; margin-top:.12rem; }
+.jiwalu-admin-shell .admin-payment-detail-facts code { font-size:.78rem; }
+.jiwalu-admin-shell .admin-payment-timeline h3 { margin:0 0 .45rem; font-size:.94rem; font-weight:650; }
+.jiwalu-admin-shell .admin-payment-timeline p { margin-block:.4rem; font-size:.85rem; line-height:1.4; }
+.jiwalu-admin-shell .admin-payment-timeline ol { margin:0; padding:0; list-style:none; font-size:.81rem; }
+.jiwalu-admin-shell .admin-payment-timeline li { position:relative; display:grid; gap:.08rem; padding:.34rem 0 .62rem .8rem; border-inline-start:1px solid var(--admin-outline); }
+.jiwalu-admin-shell .admin-payment-timeline li::before {
+  content:""; position:absolute; inset-inline-start:-.22rem; inset-block-start:.63rem;
+  width:.38rem; height:.38rem; border-radius:50%; background:var(--admin-muted);
+}
+.jiwalu-admin-shell .admin-payment-timeline li:last-child { padding-bottom:.16rem; }
+
+/* A single Business destination, with stable panel state and the normal Admin tokens. */
+.jiwalu-admin-shell .admin-business-tabs-list {
+  display:flex; align-items:stretch; flex-wrap:wrap; gap:.18rem .65rem; min-width:0;
+  border-bottom:1px solid var(--admin-outline); margin-bottom:1rem;
+}
+.jiwalu-admin-shell .admin-business-tab {
+  position:relative; min-height:2.75rem; padding:.4rem .45rem; border-radius:.32rem .32rem 0 0;
+  border-bottom:2px solid transparent; font-size:.86rem; font-weight:600; color:var(--admin-muted);
+}
+.jiwalu-admin-shell .admin-business-tab:hover { color:var(--admin-ink); background:var(--admin-sidebar); }
+.jiwalu-admin-shell .admin-business-tab[data-state="active"] { color:var(--admin-ink); border-bottom-color:var(--admin-ink); }
+.jiwalu-admin-shell .admin-business-tab-panel[data-state="inactive"] { display:none; }
+.jiwalu-admin-shell .admin-business-tab-panel { min-width:0; }
+.jiwalu-admin-shell .admin-business-tab-panel .admin-ui-header h2 { font-size:1.28rem; letter-spacing:-.025em; }
+.jiwalu-admin-shell .admin-payment-attribute-value { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.jiwalu-admin-shell .admin-payment-attribute .admin-payment-mobile-label { display:none; }
+@container admin-payments (max-width:58rem) {
+  .jiwalu-admin-shell .admin-payment-voucher { grid-area:voucher; }
+  .jiwalu-admin-shell .admin-payment-frame { grid-area:frame; }
+  .jiwalu-admin-shell .admin-payment-attribute .admin-payment-mobile-label { display:block; }
+  .jiwalu-admin-shell .admin-payment-attribute-value { font-size:.8rem; }
+}
+
+/* The payment handoff is a read-only Admin detail, not the customer gallery. */
+.jiwalu-admin-shell .admin-payment-detail-facts dd .admin-open-linked-session {
+  display:inline-flex; min-height:2.75rem; margin-block-start:.4rem; width:fit-content;
+}
+.jiwalu-admin-shell .admin-linked-session { display:grid; align-content:start; gap:1rem; min-width:0; }
+.jiwalu-admin-shell .admin-linked-session .admin-ui-header { flex-wrap:wrap; gap:.6rem 1rem; }
+.jiwalu-admin-shell .admin-linked-session .admin-ui-header button { min-height:2.75rem; white-space:normal; }
+.jiwalu-admin-shell .admin-linked-session h1:focus:not(:focus-visible) { outline:none; }
+.jiwalu-admin-shell .admin-linked-session h2 { font-size:1rem; margin:0 0 .5rem; }
+.jiwalu-admin-shell .admin-linked-session-facts { margin:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap:.75rem 1rem; }
+.jiwalu-admin-shell .admin-linked-session-facts dt,.jiwalu-admin-shell .admin-linked-images figcaption { font-size:.8rem; color:var(--admin-muted-foreground,#52606c); }
+.jiwalu-admin-shell .admin-linked-session-facts dd { margin:.15rem 0 0; overflow-wrap:anywhere; }
+.jiwalu-admin-shell .admin-linked-images {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,12rem),1fr));gap:1rem;}
+.jiwalu-admin-shell .admin-linked-images figure {margin:0;min-width:0;}
+.jiwalu-admin-shell .admin-linked-images img,.jiwalu-admin-shell .admin-linked-image-error {display:block;width:100%;height:clamp(10rem,24vw,19rem);border:1px solid var(--admin-border,#dededc);border-radius:.5rem;object-fit:contain;background:var(--admin-control-secondary,#f3f3f1);}
+.jiwalu-admin-shell .admin-linked-image-error {display:grid;place-items:center;text-align:center;font-size:.85rem;color:var(--admin-muted);}
+.jiwalu-admin-shell .admin-linked-images figcaption {margin-top:.3rem;}

@@ -25,12 +25,12 @@ function DownloadPoses({ photos }) {
   </details>;
 }
 
-export default function StudioEditorView({ photos, frame, liveClip, paidForGallery, backendSession, onFinish }) {
+export default function StudioEditorView({ photos, cameraGifLayout, frame, liveClip, paidForGallery, backendSession, onFinish }) {
   const { gif:stillSlideshow, encode:encodeStillSlideshow } = useSessionGifEncoder('poses');
   const { gif:liveReplay, encode:encodeFramedLive } = useSessionGifEncoder('live');
   useEffect(() => {
-    void encodeStillSlideshow(signal => createPoseSlideshowClip(photos, signal));
-  }, [encodeStillSlideshow, photos]);
+    void encodeStillSlideshow(signal => createPoseSlideshowClip(photos, signal, {cameraLayout:cameraGifLayout}));
+  }, [encodeStillSlideshow, photos, cameraGifLayout]);
   const [step, setStep] = useState(POSE_STEP);
   const [placed, setPlaced] = useState({});
   const [selectedOpening, setSelectedOpening] = useState(null);

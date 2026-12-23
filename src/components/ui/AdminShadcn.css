@@ -1,0 +1,157 @@
+/* Generated new-york-v4 classes map to Admin-only colors, including portal surfaces. */
+@theme inline {
+  --color-admin-background:var(--admin-surface-bg);
+  --color-admin-foreground:var(--admin-surface-fg);
+  --color-admin-primary:var(--admin-control-primary);
+  --color-admin-primary-foreground:var(--admin-control-primary-fg);
+  --color-admin-secondary:var(--admin-control-secondary);
+  --color-admin-secondary-foreground:var(--admin-surface-fg);
+  --color-admin-accent:var(--admin-control-accent);
+  --color-admin-accent-foreground:var(--admin-surface-fg);
+  --color-admin-muted:var(--admin-control-secondary);
+  --color-admin-muted-foreground:var(--admin-control-muted);
+  --color-admin-popover:var(--admin-surface-bg);
+  --color-admin-popover-foreground:var(--admin-surface-fg);
+  --color-admin-border:var(--admin-control-border);
+  --color-admin-input:var(--admin-control-stroke);
+  --color-admin-ring:var(--admin-control-ring);
+  --color-admin-destructive:var(--admin-control-danger);
+  --color-admin-destructive-foreground:var(--admin-control-danger-fg);
+}
+/* Defaults also support a standalone Admin primitive without a page provider. */
+:where(.admin-theme),
+:is(.jiwalu-admin-shell,.admin-shadcn-scope):not(:where(.admin-theme *)) {
+  color-scheme: light;
+  --admin-surface-bg: #fff;
+  --admin-surface-fg: #172631;
+  --admin-control-primary: #234f73;
+  --admin-control-primary-fg: #fff;
+  --admin-control-secondary: #f4f6f8;
+  --admin-control-accent: #ebf3fa;
+  --admin-control-muted: #526170;
+  --admin-control-border: #dde4ea;
+  --admin-control-stroke: #dde4ea;
+  --admin-control-ring: #3870a1;
+  --admin-control-danger: #a12836;
+  --admin-control-danger-fg: #fff;
+  --admin-success-text: #244d38;
+  --admin-success-bg: #f2f8f4;
+  --admin-success-line: #c9ded0;
+  --admin-error-text: #861f2e;
+  --admin-error-bg: #fff4f5;
+  --admin-error-line: #edd1d7;
+  --admin-warning-text: #755321;
+  --admin-warning-bg: #fef3c7;
+  --admin-warning-line: #d8bc72;
+  --admin-info-text: #1b4e77;
+  --admin-info-bg: #eff6ff;
+  --admin-info-line: #bfdbfe;
+  --admin-muted-foreground: var(--admin-control-muted);
+  --admin-border: var(--admin-control-border);
+}
+.admin-theme[data-admin-theme="dark"] {
+  color-scheme: dark;
+  --admin-layout-surface: #101821;
+  --admin-layout-sidebar: #0d141d;
+  --admin-layout-hover: #202d3b;
+  --admin-layout-ink: var(--admin-surface-fg);
+  --admin-layout-muted: var(--admin-control-muted);
+  --admin-layout-line: var(--admin-control-border);
+  --admin-layout-focus: var(--admin-control-ring);
+  --admin-layout-active-ink: var(--admin-info-text);
+  --admin-layout-active-bg: var(--admin-control-accent);
+  --admin-dashboard-secondary: var(--admin-control-secondary);
+  --admin-surface-bg: #172331;
+  --admin-surface-fg: #ebf2fa;
+  --admin-control-primary: #8ec8fd;
+  --admin-control-primary-fg: #0b1928;
+  --admin-control-secondary: #1d2b3a;
+  --admin-control-accent: #253a51;
+  --admin-control-muted: #afbecd;
+  --admin-control-border: #35475a;
+  --admin-control-stroke: #657a91;
+  --admin-control-ring: #98ceff;
+  --admin-control-danger: #ffacb5;
+  --admin-control-danger-fg: #291117;
+  --admin-input-bg: #111b26;
+  --admin-success-text: #a9e5c3;
+  --admin-success-bg: #172f29;
+  --admin-success-line: #477e65;
+  --admin-error-text: #ffbec6;
+  --admin-error-bg: #39252e;
+  --admin-error-line: #975462;
+  --admin-warning-text: #f4cf94;
+  --admin-warning-bg: #372d24;
+  --admin-warning-line: #8a6e40;
+  --admin-info-text: #b6d9ff;
+  --admin-info-bg: #1c3048;
+  --admin-info-line: #597b9f;
+  --admin-dashboard-accent-hover: #c6e3ff;
+  --admin-dashboard-series-secondary: #afbbdf;
+  --admin-overlay: #02060bb8;
+}
+.admin-theme { min-height: 100dvh; color: var(--admin-surface-fg); background: var(--admin-layout-surface,#fff); }
+.admin-theme [data-admin-theme-toggle] { width: 2.75rem; height: 2.75rem; flex: none; }
+.admin-theme [data-slot="dialog-overlay"] { background: var(--admin-overlay,#0008); }
+.admin-theme [data-admin-theme-toggle][aria-pressed="true"] { color: var(--admin-control-primary); }
+.admin-theme[data-admin-theme="dark"] :is([data-slot="input"],[data-slot="native-select"],[data-slot="textarea"]) {
+  background: var(--admin-input-bg);
+  color: var(--admin-surface-fg);
+}
+.admin-theme[data-admin-theme="dark"] [data-slot="native-select-icon"] { opacity: 1; }
+.admin-theme :is(input[type="checkbox"],input[type="radio"],input[type="range"]) { accent-color: var(--admin-control-primary); }
+.admin-theme :where([data-slot="table-row"]) { border-color: var(--admin-control-border); }
+:is(.jiwalu-admin-shell,.admin-shadcn-scope) button[data-slot="button"][data-variant="outline"] { border:1px solid var(--admin-control-stroke); }
+:is(.jiwalu-admin-shell,.admin-shadcn-scope) :is([data-slot="input"],[data-slot="native-select"],[data-slot="textarea"]) { min-width:0; }
+:is(.jiwalu-admin-shell,.admin-shadcn-scope) :is(button[data-slot="button"],[data-slot="input"],[data-slot="native-select"],[data-slot="textarea"],[data-slot="dropdown-menu-item"],[data-slot="dialog-close"],input[type="file"]):focus-visible {
+  outline:2px solid var(--admin-control-ring); outline-offset:2px;
+}
+.admin-shadcn-select { width:100%; min-width:0; }
+:is(.jiwalu-admin-shell,.admin-shadcn-scope) [data-slot="native-select"] { padding-inline-end:2rem; }
+.admin-shadcn-dialog {
+  z-index:61; background:var(--admin-surface-bg); color:var(--admin-surface-fg);
+  border-color:var(--admin-control-border);
+  max-height:calc(100dvh - 1.25rem); overflow:auto; overscroll-behavior:contain;
+}
+.admin-shadcn-scope[data-slot="dialog-content"] > [data-slot="dialog-header"] { text-align:start; min-width:0; }
+.admin-shadcn-scope[data-slot="dialog-content"] h2 { font-weight:650; overflow-wrap:anywhere; }
+.admin-shadcn-dialog [data-slot="dialog-close"] { width:2.5rem; height:2.5rem; display:grid; place-items:center; inset-block-start:.55rem; inset-inline-end:.55rem; }
+.admin-shadcn-dialog [data-slot="dialog-header"]:not(.sr-only) { padding-inline-end:1.9rem; }
+.admin-shadcn-dialog [data-slot="dialog-header"] h2 { max-width:100%; }
+.admin-shadcn-menu { z-index:66; min-width:10rem; background:var(--admin-surface-bg); color:var(--admin-surface-fg); border-color:var(--admin-control-border); }
+.admin-shadcn-menu :is([data-slot="dropdown-menu-item"],[data-slot="dropdown-menu-sub-trigger"])[data-highlighted] { background:var(--admin-control-accent); color:var(--admin-surface-fg); }
+.admin-shadcn-menu [data-variant="destructive"][data-highlighted] { color:var(--admin-control-danger); background:var(--admin-error-bg,#fff1f2); }
+.admin-shadcn-date { display:block; min-width:0; width:100%; position:relative; }
+:is(.jiwalu-admin-shell,.admin-shadcn-scope) .admin-shadcn-date-input { padding-inline-end:2.75rem; font-variant-numeric:tabular-nums; min-height:2.75rem; }
+.admin-shadcn-date-trigger { position:absolute; inset-inline-end:.08rem; inset-block:0; margin-block:auto; width:2.5rem; height:2.5rem; }
+.admin-shadcn-calendar-popover { z-index:70; width:auto; max-width:calc(100vw - 1rem); padding:0; background:var(--admin-surface-bg); border-color:var(--admin-control-border); color:var(--admin-surface-fg); }
+.admin-shadcn-calendar-popover [data-slot="calendar"] { max-width:100%; }
+@media (max-width:420px) {
+  .admin-shadcn-dialog { width:calc(100% - 1rem); max-width:none; padding:1rem; }
+  .admin-shadcn-calendar-popover [data-slot="calendar"] { padding:.42rem; }
+}
+
+/* Standard density for Admin result footers, never inside the wide table. */
+.admin-pager {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.2rem .55rem;
+  border-top:1px solid var(--admin-control-border,#dde4ea); padding:.45rem 0; min-width:0;
+  color:var(--admin-control-muted,#526170); font-size:.8rem; font-variant-numeric:tabular-nums;
+}
+.admin-pager-partial { color:var(--admin-control-muted,#526170); font-size:.8rem; padding:.45rem 0; }
+.admin-pager-range { margin:0; }
+.admin-pager-controls, .admin-pager-size { display:flex; align-items:center; gap:.4rem; }
+.admin-pager-controls { margin-inline-start:auto; }
+.admin-pager-size { font-size:.77rem; }
+.admin-pager-size [data-slot="native-select-wrapper"] { width:3.7rem; }
+:is(.jiwalu-admin-shell,.admin-shadcn-scope) .admin-pager-size select { padding-inline:.4rem 1.35rem; height:2rem; }
+.admin-pager-size [data-slot="native-select-icon"] { inset-inline-end:.38rem; width:.8rem; }
+.admin-pager .admin-pager-nav { width:auto; margin:0; }
+.admin-pager [data-slot="pagination-content"] { gap:.05rem; }
+.admin-pager button[data-slot="pagination-link"] { min-width:2.3rem; min-height:2.3rem; padding:.2rem; }
+.admin-pager button[data-slot="pagination-link"]:disabled { opacity:.35; }
+.admin-pager [aria-current="page"] { min-width:2.35rem; display:inline-block; text-align:center; color:var(--admin-surface-fg,#172631); white-space:nowrap; }
+.admin-pager [aria-current="page"]:focus-visible, .admin-pager button[data-slot="pagination-link"]:focus-visible { outline:2px solid var(--admin-control-ring,#3870a1); outline-offset:2px; border-radius:.25rem; }
+@media (max-width:540px) {
+  .admin-pager button[data-slot="pagination-link"] { min-width:2.75rem; min-height:2.75rem; }
+  :is(.jiwalu-admin-shell,.admin-shadcn-scope) .admin-pager-size select { height:2.75rem; }
+}

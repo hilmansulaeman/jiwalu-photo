@@ -72,11 +72,12 @@ export function getFilterStyle(filterId) {
 
 const CUSTOM_FILTERS_CACHE = {};
 
-export async function fetchCustomFilters() {
+export async function fetchCustomFilters({strict = false} = {}) {
   try {
     const res = await fetch(`${getBackendApiUrl()}/api/admin/filters`);
     if (!res.ok) throw new Error('Failed to fetch filters');
     const json = await res.json();
+    if (strict && !Array.isArray(json?.data)) throw new Error('Filter tidak dapat dibaca.');
     
     // Reset custom categories
     Object.keys(FILTER_CATEGORIES).forEach(k => {
@@ -105,6 +106,7 @@ export async function fetchCustomFilters() {
       if (k !== 'ALL') FILTER_CATEGORIES.ALL.push(...FILTER_CATEGORIES[k]);
     });
   } catch (err) {
+    if (strict) throw err;
     console.error('Error fetching custom filters:', err);
   }
 }

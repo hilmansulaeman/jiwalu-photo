@@ -6,7 +6,7 @@ import CameraView from '../src/components/CameraView.jsx';
 import DeviceSetupModal from '../src/components/DeviceSetupModal.jsx';
 import { getCameraStreamForProfile } from '../src/utils/camera.js';
 import { captureDslrPhoto, listDslrCameras } from '../src/utils/dslr.js';
-import { getKioskSettings, getSavedBoothCameraProfile, persistRecoveredWebcam } from '../src/utils/kioskConfig.js';
+import { getKioskSettings, getSavedBoothCameraProfile, persistRecoveredWebcam, readLocalDevicePin, saveLocalDevicePin } from '../src/utils/kioskConfig.js';
 import { installShutterAudioMock } from './shutterAudioMock.js';
 
 const profile = { id: 'camera-1', captureMode: 'webcam', deviceId: 'old-id', deviceLabel: 'EOS Webcam Utility' };
@@ -38,6 +38,7 @@ beforeEach(() => {
     removeItem: key => storage.delete(key),
   });
   fetchMock = vi.fn(async (url) => {
+    if (url.includes('/api/booth-project-status')) return { ok:false,status:404 };
     if (url.includes('/api/projects')) return { ok: true, json: async () => ({ data: [] }) };
     if (url.includes('/api/dslr/cameras')) return { ok: true, json: async () => ({ data: [{ model: 'Canon EOS', port: rawPort }] }) };
     if (url.includes('/api/dslr/capture')) return { ok: true, json: async () => ({ data: { url: 'mock.jpg' } }) };
@@ -356,4 +357,46 @@ describe('Shutter sound for supported legacy photo poses', () => {
       expect(audio.starts).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });
+});
+
+
+it('retains the browser-only PIN across a later device settings cache sync', () => {
+  localStorage.setItem('potobox_kiosk_settings',JSON.stringify({lockFullscreenPin:'123456',cameraDeviceId:'legacy'}));
+  expect(readLocalDevicePin()).toBe('123456');
+  expect(saveLocalDevicePin('345678')).toBe(true);
+  localStorage.setItem('potobox_kiosk_settings',JSON.stringify({lockFullscreenPin:'123456',cameraDeviceId:'different'}));
+  expect(readLocalDevicePin()).toBe('345678');
+  expect(getKioskSettings().cameraDeviceId).toBe('different');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+
+it('does not open an old cached camera in a managed project, and uses only true global camera after explicit global scope', async () => {
+  setCameraSettings(profile);
+  const fallback=fetchMock.getMockImplementation();
+  let project={id:'beta',name:'Proyek Beta'};
+  fetchMock.mockImplementation((url,options) => {
+    const destination=new URL(url,window.location.origin);
+    if(destination.pathname==='/api/booth-project-status') return Promise.resolve({
+      ok:true,status:200,json:async()=>({data:{boothProjectVersion:1,configured:true,revision:2,project}}),
+    });
+    if(destination.pathname==='/api/settings' && options?.method !== 'POST') return Promise.resolve({
+      ok:true,status:200,json:async()=>({data:{cameraDeviceId:'current-global',cameraDeviceLabel:'Global Device'}}),
+    });
+    return fallback(url,options);
+  });
+  await render(<DeviceSetupModal key="beta" onClose={() => {}} />);
+  expect(host.textContent).toContain('Proyek Beta');
+  expect(host.querySelector('[aria-label="Kamera utama"]')).toBeNull();
+  expect(getUserMedia).not.toHaveBeenCalled();
+  expect(fetchMock.mock.calls.every(([url])=>!url.includes('/api/dslr/'))).toBe(true);
+  project=null;
+  localStorage.setItem('jiwaluphoto_kiosk_project_id','stale-legacy');
+  await render(<DeviceSetupModal key="global" onClose={() => {}} />);
+  expect(cameraRequests(getUserMedia)).toEqual(['current-global']);
+  const save=[...host.querySelectorAll('button')].find(button=>button.textContent==='Save');
+  await act(async()=>save.click());
+  const post=fetchMock.mock.calls.find(([,opts])=>opts?.method==='POST');
+  expect(new URL(post[0]).search).toBe('');
+  expect(JSON.parse(post[1].body).cameraDeviceId).toBe('current-global');
 });

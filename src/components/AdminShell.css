@@ -1,0 +1,120 @@
+/* sidebar-07 adaptations. All styles stay inside the Admin shell. */
+.jiwalu-admin-shell {
+  --admin-sidebar: var(--admin-layout-sidebar,#f7f7f5);
+  --admin-surface: var(--admin-layout-surface,#fff);
+  --admin-ink: var(--admin-layout-ink,#20211f);
+  --admin-muted: var(--admin-layout-muted,#5c625b);
+  --admin-outline: var(--admin-layout-line,#e4e5e1);
+  --admin-hover: var(--admin-layout-hover,#eaece7);
+  --admin-focus: var(--admin-layout-focus,#245997);
+  --header-height: 3.375rem; --admin-gutter: clamp(1.1rem,3.1vw,3rem);
+  display: flex; min-height: 100vh; min-height: 100dvh; width: 100%;
+  color: var(--admin-ink); background: var(--admin-sidebar);
+}
+.jiwalu-admin-sidebar { flex: 0 0 auto; min-width: 0; }
+.jiwalu-admin-sidebar > [data-slot="sidebar-gap"] { width: var(--sidebar-width); }
+.jiwalu-admin-shell[data-state="collapsed"][data-mobile="false"] { --header-height: 3rem; }
+.jiwalu-admin-sidebar > [data-slot="sidebar-container"] {
+  position: fixed; inset: 0 auto 0 0; z-index: 14; width: var(--sidebar-width); border-inline-end: 1px solid var(--admin-outline); padding: .15rem .4rem; background: var(--admin-sidebar);
+}
+.jiwalu-admin-sidebar[data-state="collapsed"] > :is([data-slot="sidebar-gap"],[data-slot="sidebar-container"]) { width: var(--sidebar-width-icon); }
+.jiwalu-admin-sidebar-rail {
+  position: absolute; top: 0; bottom: 0; inset-inline-end: -.5rem; z-index: 2;
+  width: 1rem; border: 0; background: transparent; cursor: w-resize;
+}
+.jiwalu-admin-sidebar-rail:hover::after {
+  content: ''; position: absolute; inset-block: 0; inset-inline-start: calc(50% - 1px);
+  width: 2px; background: #a1a1aa;
+}
+.jiwalu-admin-sidebar[data-state="collapsed"] .jiwalu-admin-sidebar-rail { cursor: e-resize; }
+.jiwalu-admin-sidebar-inner { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.jiwalu-admin-brand[data-slot] {
+  flex: 0 0 auto; flex-direction: row; align-items: center; justify-content: space-between;
+  min-height: var(--header-height); padding: .4rem .625rem;
+}
+.jiwalu-admin-brand-title { display: flex; align-items: center; min-width: 0; }
+.jiwalu-admin-brand-title img { max-width: 6.75rem; width: 100%; height: auto; }
+.jiwalu-admin-brand-mark { display: none; }
+.jiwalu-admin-sidebar-content { overscroll-behavior: contain; gap: 0; }
+.jiwalu-admin-group-label { min-height: 1.65rem; color: var(--admin-muted); margin: 0 0 .25rem; }
+.jiwalu-admin-group-toggle {
+  display: flex; width: 100%; align-items: center; justify-content: space-between; gap: .4rem;
+  min-height: 2rem; padding: .25rem .45rem; border-radius: .375rem; text-align: start;
+}
+.jiwalu-admin-group-toggle:hover { background: var(--admin-hover); }
+.jiwalu-admin-group-toggle svg { flex: none; }
+.jiwalu-admin-group-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.jiwalu-admin-sidebar-content [data-slot="sidebar-menu"][hidden] { display:none; }
+.jiwalu-admin-drawer .jiwalu-admin-group-toggle { min-height: 2.75rem; }
+.jiwalu-admin-menu-button { min-height: 2rem; color: var(--admin-ink); }
+.jiwalu-admin-nav-icon { display: grid; width: 1rem; height: 1rem; flex: none; place-items: center; font-size: 1rem; line-height: 1; }
+.jiwalu-admin-nav-icon svg { width: 1rem; height: 1rem; }
+.jiwalu-admin-nav-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jiwalu-admin-menu-button:hover, .jiwalu-admin-account-trigger:hover { background: var(--admin-hover); }
+.jiwalu-admin-menu-button[data-active="true"] { color: var(--admin-layout-active-ink,#20251e); background: var(--admin-layout-active-bg,#e3e7df); font-weight: 600; }
+.jiwalu-admin-sidebar-footer { flex: 0 0 auto; border-top: 1px solid var(--admin-outline); }
+.jiwalu-admin-account { position: relative; min-width: 0; }
+.jiwalu-admin-account-trigger {
+  display:flex; width:100%; height:auto; justify-content:flex-start; text-align:left; align-items:center; gap:.55rem; min-width:0; padding:.45rem;
+  border-radius: .5rem; cursor: pointer; list-style: none;
+}
+.jiwalu-admin-account-trigger::-webkit-details-marker { display: none; }
+.jiwalu-admin-avatar { display: grid; flex: 0 0 2rem; height: 2rem; place-items: center; border-radius: .45rem; background: var(--admin-layout-hover,#eaeaec); font-size: .8rem; font-weight: 650; }
+.jiwalu-admin-account-text { display: grid; flex: 1; min-width: 0; font-size: .72rem; color: var(--admin-muted); }
+.jiwalu-admin-account-text strong { color: var(--admin-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jiwalu-admin-account-chevron { flex: none; color: var(--admin-muted); }
+.jiwalu-admin-sidebar[data-state="collapsed"] :is(.jiwalu-admin-nav-text,.jiwalu-admin-group-label,.jiwalu-admin-brand img,.jiwalu-admin-account-text,.jiwalu-admin-account-chevron) { display: none; }
+.jiwalu-admin-sidebar[data-state="collapsed"] .jiwalu-admin-brand { padding-inline: .25rem; justify-content: center; }
+.jiwalu-admin-sidebar[data-state="collapsed"] .jiwalu-admin-brand-mark { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .5rem; font-weight: 700; background: var(--admin-layout-hover,#eaeaec); }
+.jiwalu-admin-sidebar[data-state="collapsed"] [data-slot="sidebar-group"] { padding: .3rem 0; }
+.jiwalu-admin-sidebar[data-state="collapsed"] :is(.jiwalu-admin-menu-button,.jiwalu-admin-account-trigger) { padding-inline: 0; justify-content: center; }
+.jiwalu-admin-sidebar[data-state="collapsed"] .jiwalu-admin-sidebar-footer { padding-inline: 0; }
+.jiwalu-admin-inset {
+  flex: 1; min-width: 0; min-height: calc(100vh - 1rem); min-height: calc(100dvh - 1rem);
+  margin: 0; background: var(--admin-surface);
+}
+.jiwalu-admin-site-header {
+  display: flex; position: sticky; top: 0; z-index: 12; align-items: center; gap: .45rem;
+  min-height: var(--header-height); padding: 0 .6rem; background: var(--admin-surface);
+  border-bottom: 1px solid var(--admin-outline);
+}
+.jiwalu-admin-site-header-inner { display:flex; align-items:center; gap:.45rem; width:100%; min-width:0; }
+.jiwalu-admin-header-separator { flex: none; width: 1px; height: 1rem; background: var(--admin-outline); }
+.jiwalu-admin-header-title { display: flex; gap: .5rem; min-width: 0; align-items: center; line-height: 1.3; font-size: .875rem; color: var(--admin-muted); }
+.jiwalu-admin-header-title strong { min-width: 0; overflow-wrap: anywhere; color: var(--admin-ink); font-weight: 600; }
+.jiwalu-admin-header-actions { display:flex; align-items:center; flex:none; gap:.2rem; margin-inline-start:auto; }
+.jiwalu-admin-header-logout { flex:none; }
+.jiwalu-admin-content { width:100%; min-width:0; max-width:90rem; margin-inline:auto; padding: clamp(1.15rem,2.8vw,2.4rem) var(--admin-gutter) 3rem; scroll-margin-top: var(--header-height); }
+.jiwalu-admin-shell :is(button,summary,main):focus-visible,
+.jiwalu-admin-drawer :is(button,summary):focus-visible { outline: 2px solid var(--admin-focus); outline-offset: 2px; }
+.jiwalu-admin-drawer {
+  display: none; position: fixed; inset: 0 auto 0 0; margin: 0; padding: .35rem;
+  height: 100vh; height: 100dvh; max-height: none; width: min(var(--sidebar-width-mobile),calc(100vw - 2rem)); max-width: none;
+  border: 0; border-right: 1px solid var(--admin-outline); background: var(--admin-sidebar);
+  color: var(--admin-ink); overscroll-behavior: contain;
+}
+.jiwalu-admin-drawer[open] { display: block; }
+.jiwalu-admin-drawer::backdrop { background: var(--admin-overlay,#17171b80); }
+.jiwalu-admin-drawer .jiwalu-admin-menu-button { min-height: 2.75rem; }
+.jiwalu-admin-drawer-logout { align-self: stretch; justify-content: flex-start; gap: .4rem; }
+@media (max-width: 767px) {
+  .jiwalu-admin-shell { display: block; }
+  .jiwalu-admin-inset { margin: 0; min-height: 100vh; min-height: 100dvh; border: 0; border-radius: 0; }
+  .jiwalu-admin-site-header { border-radius: 0; padding-inline: .45rem; }
+  .jiwalu-admin-content { padding: .95rem .85rem 2rem; }
+  .jiwalu-admin-header-title { gap: .3rem; }
+}
+@media (max-width: 370px) {
+  .jiwalu-admin-header-title > span { display: none; }
+}
+
+.jiwalu-admin-nav-tip { position:fixed; z-index:24; transform:translateY(-50%); pointer-events:none; padding:.3rem .55rem; font-size:.75rem; line-height:1.35; border-radius:.3rem; background:#262628; color:#fff; font-weight:550; white-space:nowrap; }
+
+@media (min-width: 768px) {
+  .jiwalu-admin-sidebar-content [data-slot="sidebar-group"] { padding:.32rem .32rem .52rem; }
+  .jiwalu-admin-sidebar-content [data-slot="sidebar-menu"] { gap:.08rem; }
+  .jiwalu-admin-menu-button { min-height:2.12rem; padding:.3rem .45rem; font-size:.875rem; }
+  .jiwalu-admin-group-toggle { min-height:1.65rem; }
+  .jiwalu-admin-group-label { margin-bottom:.08rem; }
+  .jiwalu-admin-sidebar[data-state="collapsed"] [data-slot="sidebar-group"] { padding:.22rem 0; }
+}

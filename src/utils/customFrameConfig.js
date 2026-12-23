@@ -253,6 +253,10 @@ export async function fetchCustomFrames(options = {}) {
 export async function fetchPublishedPhotoFrames({ signal } = {}) {
   const apiBase = getFramePhotoApiUrl();
   const raw = await backendRequest('/api/frames', null, { apiBase, signal, cache: 'no-store', redirect: 'error' });
+  return normalizePublishedPhotoFrames(raw, apiBase);
+}
+
+export function normalizePublishedPhotoFrames(raw, apiBase) {
   if (!Array.isArray(raw)) throw new Error('Daftar Frame Photo tidak valid.');
   const seen = new Set();
   const published = [];

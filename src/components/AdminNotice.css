@@ -1,0 +1,14 @@
+.admin-notice-empty { position:absolute; width:1px; }
+.admin-notice { min-width: 0; margin-block: .55rem; }
+.admin-notice[data-admin-notice="success"] { color: var(--admin-success-text,#244d38); background: var(--admin-success-bg,#f2f8f4); border-color: var(--admin-success-line,#c9ded0); }
+.admin-notice[data-admin-notice="error"] { color: var(--admin-error-text,#861f2e); background: var(--admin-error-bg,#fff4f5); border-color: var(--admin-error-line,#edd1d7); }
+.admin-notice > [data-slot="alert-description"] { min-width: 0; gap: 0; overflow-wrap: anywhere; }
+.admin-notice:is([data-admin-notice="success"],[data-admin-notice="error"]) > [data-slot="alert-description"] { color: inherit; }
+.admin-notice [data-slot="alert-description"] p { margin: 0; }
+.admin-notice:has(.admin-notice-actions) { grid-template-columns: 1rem minmax(0,1fr) auto; }
+.admin-notice-actions { grid-column: 3; grid-row: 1 / span 2; align-self: center; display: flex; justify-content: end; align-items: center; gap: .4rem; }
+@media (max-width: 420px) {
+  .admin-notice:has(.admin-notice-actions) { grid-template-columns: 1rem minmax(0,1fr); row-gap: .35rem; }
+  .admin-notice .admin-notice-actions { grid-column: 2; grid-row: 3; justify-content: start; flex-wrap: wrap; }
+}
+@media (pointer: coarse) { .admin-notice-actions button { min-height: 44px; min-width: 44px; } }

@@ -6,6 +6,7 @@ import useMacDslrPreview from '../utils/useMacDslrPreview.js';
 import FramePoseArtwork from './FramePoseArtwork.jsx';
 import { createShutterSound } from '../utils/shutterSound.js';
 import { createSessionGifSampler } from '../utils/sessionGifSampler.js';
+import { originalCameraGifLayout } from '../utils/gifPhotoLayout.js';
 import { markMacFocusAccepted, markMacFocusStarted, measureMacScene, newMacFocusMeter, observeMacFocus } from '../utils/macSceneFocus.js';
 
 const RetakeIcon = () => (
@@ -76,7 +77,7 @@ function macTimerDefault(value) {
     Number.isInteger(seconds) && seconds >= 0 && seconds <= 15 ? seconds : 3;
 }
 
-export default function CameraView({ filter, poseLimit = 5, frameName, framePlan, livePreferences, onLivePreferencesChange, onBackToFrame, onFinishSession, onSessionGifCapture, backendSession }) {
+export default function CameraView({ filter, poseLimit = 5, frameName, framePlan, livePreferences, onLivePreferencesChange, onBackToFrame, onFinishSession, onSessionGifCapture, backendSession, boothContext }) {
   const videoRef = useRef(null);
   const macLiveImageRef = useRef(null);
   const paintedMacFrame = useRef(null);
@@ -111,8 +112,8 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
   const [failedPreferenceLease, setFailedPreferenceLease] = useState(null);
   const [savingPreviewFrame, setSavingPreviewFrame] = useState(false);
   const [previewSaveError, setPreviewSaveError] = useState('');
-  const [projectId] = useState(getActiveProjectId);
-  const [cameraSettings] = useState(() => getKioskSettings());
+  const [projectId] = useState(() => boothContext ? boothContext.project?.id ?? null : getActiveProjectId());
+  const [cameraSettings] = useState(() => boothContext?.settings ?? getKioskSettings());
   const defaultMacTimer = macTimerDefault(cameraSettings.cameraTimer);
   const [macTimerSeconds, setMacTimerSeconds] = useState(defaultMacTimer);
   const [cameraMode, setCameraMode] = useState('shutter');
@@ -121,7 +122,7 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
   const [macReview, setMacReview] = useState(null);
   const [reviewNotice, setReviewNotice] = useState('');
   const macTimerOptions = [...new Set([...MAC_TIMER_PRESETS, defaultMacTimer])].sort((a, b) => a - b);
-  const [activeCamera, setActiveCamera] = useState(getSavedBoothCameraProfile);
+  const [activeCamera, setActiveCamera] = useState(() => getSavedBoothCameraProfile(boothContext?.settings));
   const activeCameraId = activeCamera?.id;
   const [isReady, setIsReady] = useState(false);
   const [webcamFrameReady, setWebcamFrameReady] = useState(false);
@@ -434,7 +435,7 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
     confirmedCameraSession.current = { sessionId, customerToken };
     // First-setup recovery can read newly saved configuration. A previously
     // chosen profile always retries the same physical identity.
-    if (!activeCamera && !hasSavedPhoto.current) setActiveCamera(getSavedBoothCameraProfile());
+    if (!activeCamera && !hasSavedPhoto.current) setActiveCamera(getSavedBoothCameraProfile(boothContext?.settings));
     setCameraAttempt(value => value + 1);
   };
 
@@ -800,7 +801,7 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
     clearFocusView();
     stopMacPreview();
     finishSessionGif(capturedPhotos);
-    onFinishSession(capturedPhotos);
+    handOffAcceptedPhotos(capturedPhotos);
   };
 
   useEffect(() => {
@@ -865,7 +866,7 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
         }
 
         streamRef.current = stream;
-        persistRecoveredWebcam(activeCamera, resolved, projectId);
+        if (!boothContext) persistRecoveredWebcam(activeCamera, resolved, projectId);
         resolved.track.addEventListener?.('ended', () => {
           if (cancelled) return;
           stopStream(stream);
@@ -1019,6 +1020,7 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
     const burstStream = streamRef.current;
     const burstTrack = burstStream?.getVideoTracks()[0];
     const burstFrames = [];
+    let firstRaster;
     let count = 0;
 
     // Capture 8 frames at 150ms intervals (~1.2 seconds of animation)
@@ -1031,8 +1033,10 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
         setIsAutoCapturing(false);
         return;
       }
-      if (videoRef.current) {
-        burstFrames.push(captureVideoFrame(videoRef.current, { mirror: activeCamera?.mirror ?? cameraSettings.mirrorCamera }));
+      const source = videoRef.current;
+      if (source) {
+        if (!burstFrames.length) firstRaster = { width:source.videoWidth, height:source.videoHeight };
+        burstFrames.push(captureVideoFrame(source, { mirror: activeCamera?.mirror ?? cameraSettings.mirrorCamera }));
       }
       count++;
 
@@ -1043,8 +1047,8 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
         const accepted = {
           src: burstFrames[0], // Main static photo is the first frame
           frames: burstFrames, // The legacy webcam burst preview frames
-          mediaWidth: videoRef.current?.videoWidth || 0,
-          mediaHeight: videoRef.current?.videoHeight || 0,
+          mediaWidth: firstRaster?.width || 0,
+          mediaHeight: firstRaster?.height || 0,
           cameraId: activeCamera?.id || 'camera-1',
           cameraName: activeCamera?.name || 'Posisi Kamera 1',
         };
@@ -1085,8 +1089,7 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
     }
     if (countdown === null) {
       // Start countdown at configured timer or default to 3
-      const currentSettings = getKioskSettings();
-      const timer = parseInt(currentSettings.cameraTimer, 10);
+      const timer = parseInt(cameraSettings.cameraTimer, 10);
       setCountdown(isNaN(timer) ? 3 : timer);
       return;
     }
@@ -1102,7 +1105,7 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
       setCountdown(null);
       capturePhoto();
     }
-  }, [isAutoCapturing, capturedPhotos.length, poseLimit, countdown, isMacUsb, isRecordingBurst, isReady, capturePhoto]);
+  }, [isAutoCapturing, capturedPhotos.length, poseLimit, countdown, isMacUsb, isRecordingBurst, isReady, capturePhoto, cameraSettings.cameraTimer]);
 
   const removePhoto = (indexToRemove) => {
     cancelMacSeries();
@@ -1139,11 +1142,17 @@ export default function CameraView({ filter, poseLimit = 5, frameName, framePlan
     setMacReview(stage);
     setReviewNotice('');
   };
+  const handOffAcceptedPhotos = photos => {
+    if (!framePlan) { onFinishSession(photos); return; }
+    // A retake replaces the image, not the reference layout for this session.
+    onFinishSession(photos,originalCameraGifLayout(originalFramePhotos.current[0]));
+  };
+
   const continueFromMacReview = () => {
     if (macReviewRef.current?.mode !== 'review' || !hasBoothSession || document.hidden || capturedPhotos.length !== poseLimit) return;
     macReviewRef.current = { mode: 'submitted' };
     if (framePlan) finishSessionGif(capturedPhotos);
-    onFinishSession([...capturedPhotos]);
+    handOffAcceptedPhotos([...capturedPhotos]);
   };
 
   const mayChangeFrame = Boolean(onBackToFrame) && !isMacReview && !isMacRetake &&

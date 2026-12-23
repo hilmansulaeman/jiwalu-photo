@@ -1,358 +1,250 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { backendRequest, getFramePhotoApiUrl } from '../utils/backendApi.js';
 import { detectSmartFrameFile } from '../utils/smartFrameDetection.js';
-import { makeSmartFramePayload, readSmartFrameSlots, slotPoseIndex, smartFrameLayout } from '../utils/smartFramePreset.js';
+import { makeSmartFramePayload } from '../utils/smartFramePreset.js';
+import { checkFrameName } from '../utils/adminFrameName.js';
+import { frameMutationFailure, frameSuccess } from '../utils/adminFrameFeedback.js';
+import FrameMutationAlert from './FrameMutationAlert.jsx';
+import { normalizePublishedPhotoFrames } from '../utils/customFrameConfig.js';
+import { captureCountForFrame, getFrameChoices } from '../utils/boothPhotoPlan.js';
 import SmartFrameDialog from './SmartFrameDialog.jsx';
 import { FRAME_PHOTO_WIDTH, FRAME_PHOTO_HEIGHT, FRAME_PHOTO_SIZE_TEXT, localFrameAssetURL, requireFramePhotoSize, uploadFramePhoto, createBlankFramePhoto } from '../utils/framePhotoSize.js';
 import {
-  Search, Grid, List, ChevronDown, X, File, Plus, Wand2,
-  Trash2, Download, UploadCloud, ArrowLeft
+  Plus, UploadCloud
 } from './ui/icons.jsx';
 
 const requestFramePhoto = (path, token, options = {}) => backendRequest(path, token, {
   ...options, apiBase: getFramePhotoApiUrl(), cache: 'no-store', redirect: 'error',
 });
 
-// ==============================================
-// FRAME OPTIONS MODAL
-// ==============================================
-function SavedFrameSlotLabels({ frame }) {
-  let config;
-  try { config = JSON.parse(frame.slotJson || '{}'); } catch { config = {}; }
-  const width = Number(config?.width) || 1080, height = Number(config?.height) || 1920;
-  if (!frame.slots.length) return null;
-  return <svg aria-hidden="true" viewBox={`0 0 ${width} ${height}`}
-    className="absolute inset-0 z-20 pointer-events-none w-full h-full">
-    {frame.slots.map((slot, index) => <text key={index} x={slot.x + slot.width / 2} y={slot.y + slot.height / 2}
-      fill="#293449" stroke="#fff" strokeWidth="3" paintOrder="stroke" textAnchor="middle"
-      dominantBaseline="central" fontWeight="800" fontSize={Math.min(slot.width * .42,slot.height * .42)}>
-      {slotPoseIndex(slot, index) + 1}
-    </text>)}
-  </svg>;
+import { AdminFrameCatalog, AdminStoredAssetPages, FrameInspector, FrameOrderDialog } from './AdminFrameCatalog.jsx';
+import { AdminButton, AdminInput } from './ui/admin-form.jsx';
+import { AdminDialog } from './ui/admin-overlay.jsx';
+
+const validFrame = frame => typeof frame?.id === 'string' && Boolean(frame.id) && typeof frame.name === 'string' &&
+  typeof frame.active === 'boolean' && typeof frame.imageUrl === 'string' && typeof frame.slotJson === 'string';
+
+function checkedCatalog(frames) {
+  if (!Array.isArray(frames) || !frames.every(validFrame) ||
+      new Set(frames.map(frame => frame.id)).size !== frames.length) {
+    throw new Error('Daftar bingkai belum terkonfirmasi.');
+  }
+  return frames;
 }
 
-function FrameOptionsModal({ frame, onClose, onToggleActive, onDelete }) {
-  if (!frame) return null;
-  return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-        <div className="p-6">
-          <h3 className="text-xl font-bold text-gray-900 mb-2">{frame.name}</h3>
-          <p className="text-sm text-gray-500 mb-6">Status: {frame.active ? 'Aktif' : 'Tidak Aktif'}</p>
-
-          <div className="flex flex-col gap-3">
-            <button
-              onClick={() => onToggleActive(frame)}
-              className="w-full bg-blue-50 hover:bg-blue-100 text-blue-600 font-bold py-3 px-4 rounded-xl transition-colors"
-            >
-              {frame.active ? 'Nonaktifkan Frame' : 'Aktifkan Frame'}
-            </button>
-            <button
-              onClick={() => {
-                if (confirm('Yakin ingin menghapus bingkai ini?')) {
-                  onDelete(frame.id);
-                }
-              }}
-              className="w-full bg-red-50 hover:bg-red-100 text-red-600 font-bold py-3 px-4 rounded-xl transition-colors flex items-center justify-center gap-2"
-            >
-              Hapus Bingkai
-            </button>
-            <button
-              onClick={onClose}
-              className="w-full bg-gray-50 hover:bg-gray-100 text-gray-600 font-bold py-3 px-4 rounded-xl transition-colors mt-2"
-            >
-              Batal
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
+function sameFrameJSON(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameFrameJSON(a[key], b[key]));
 }
 
-export default function FrameManager({ adminToken }) {
+function isNamedFrameReceipt(saved, expected) {
+  if (!validFrame(saved)) return false;
+  const { slotJson, ...fields } = expected;
+  if (Object.entries(fields).some(([key, value]) => saved[key] !== value)) return false;
+  try {
+    // Go/JSONB may canonicalize property order between the request and receipt.
+    return sameFrameJSON(JSON.parse(slotJson), JSON.parse(saved.slotJson));
+  } catch { return false; }
+}
 
-  // Data
+function frameSaveError(frameReason, status) {
+  return Object.assign(new Error('Frame save could not be confirmed.'), { frameReason, status });
+}
+
+// Both creation paths use the same receipt and one new ID for the draft.
+// Confirm a possibly committed POST before retrying, and always keep staged artwork.
+async function savePhotoFrame(adminToken, pending, prefix, makeDraft, stageImage) {
+  pending.id ??= prefix + Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+  const payload = () => ({ id: pending.id, ...makeDraft(pending.imageUrl) });
+  if (pending.unconfirmed) {
+    const latest = checkedCatalog(await requestFramePhoto('/api/admin/frames', adminToken));
+    const stored = latest.find(frame => frame.id === pending.id);
+    if (stored) {
+      if (!pending.imageUrl || !isNamedFrameReceipt(stored, payload())) throw frameSaveError('saved-different');
+      pending.unconfirmed = false;
+      return stored;
+    }
+    pending.unconfirmed = false;
+  }
+  if (!pending.imageUrl) pending.imageUrl = await stageImage();
+  const body = payload();
+  pending.unconfirmed = true;
+  let saved;
+  try {
+    saved = await requestFramePhoto('/api/admin/frames', adminToken, {
+      method: 'POST', body: JSON.stringify(body),
+    });
+  } catch (cause) {
+    if (cause?.status >= 400 && cause.status < 500 && cause.status !== 408) pending.unconfirmed = false;
+    throw cause;
+  }
+  if (!isNamedFrameReceipt(saved, body)) throw frameSaveError('unconfirmed');
+  pending.unconfirmed = false;
+  return saved;
+}
+
+async function stageFrameImage(file, filename, adminToken) {
+  try { return await uploadFramePhoto(file, filename, getFramePhotoApiUrl(), adminToken); }
+  catch (cause) { throw frameSaveError('upload', cause?.status); }
+}
+
+export default function FrameManager({ adminToken, canManage = false }) {
+
   const [frames, setFrames] = useState([]);
-  const [filteredFrames, setFilteredFrames] = useState([]);
+  const [loadingFrames, setLoadingFrames] = useState(true);
+  const [frameError, setFrameError] = useState(false);
+  const [catalogNotice, setCatalogNotice] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [viewMode, setViewMode] = useState('grid'); // 'grid' or 'list'
-
-  // Modals
+  const [viewMode, setViewMode] = useState('grid');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showAssetModal, setShowAssetModal] = useState(false);
+  const [showOrderDialog, setShowOrderDialog] = useState(false);
+  const [selectedFrameID, setSelectedFrameID] = useState(null);
+  const frameTrigger = useRef(null);
+  const createTrigger = useRef(null);
+  const orderTrigger = useRef(null);
+  const catalogRead = useRef(0);
 
-  // Load frames
-  const loadFrames = async () => {
+  const loadFrames = useCallback(async () => {
+    const request = ++catalogRead.current;
+    setLoadingFrames(true);
+    setFrameError(false);
     try {
-      const backendFrames = await requestFramePhoto('/api/admin/frames', adminToken);
-      const framesArray = Array.isArray(backendFrames) ? backendFrames : [];
-      const mappedFrames = framesArray.map(f => {
-        const slots = readSmartFrameSlots(f.slotJson);
-        return {
-          ...f,
-          url: f.imageUrl,
-          photoCount: f.layoutCount,
-          slots: slots,
-          disabled: !f.active,
-        };
-      });
-      setFrames(mappedFrames);
-      setFilteredFrames(mappedFrames);
-    } catch (err) {
-      console.error('Failed to load frames', err);
+      const stored = checkedCatalog(await requestFramePhoto('/api/admin/frames', adminToken));
+      if (catalogRead.current !== request) return null;
+      setFrames(stored);
+      return stored;
+    } catch {
+      if (catalogRead.current === request) setFrameError(true);
+      return null;
+    } finally {
+      if (catalogRead.current === request) setLoadingFrames(false);
     }
-  };
+  }, [adminToken]);
 
   useEffect(() => {
     loadFrames();
-  }, []);
+    return () => { catalogRead.current++; };
+  }, [loadFrames]);
 
-  useEffect(() => {
-    if (!searchQuery.trim()) {
-      setFilteredFrames(frames);
-    } else {
-      setFilteredFrames(frames.filter(f => f.name.toLowerCase().includes(searchQuery.toLowerCase())));
-    }
-  }, [searchQuery, frames]);
+  const catalog = useMemo(() => {
+    // Do not expose disabled photos to customers. Override active only here so
+    // operators can see the exact count this design would use after activation.
+    const compatible = getFrameChoices(normalizePublishedPhotoFrames(
+      frames.map(frame => ({ ...frame, active: true })), getFramePhotoApiUrl(),
+    ));
+    const counts = new Map(compatible.map(frame => [frame.id, captureCountForFrame(frame)]));
+    return frames.map((frame, index) => ({
+      ...frame, url: frame.imageUrl, catalogIndex: index,
+      boothShots: counts.get('custom_' + frame.id) ?? null,
+    }));
+  }, [frames]);
+  const term = searchQuery.trim().toLowerCase();
+  const filteredFrames = catalog.filter(frame => !term || frame.name.toLowerCase().includes(term));
+  const selectedFrame = catalog.find(frame => frame.id === selectedFrameID);
 
-  const [selectedFrame, setSelectedFrame] = useState(null);
+  const closeFrameOptions = () => setSelectedFrameID(null);
+  const dialogOpen = Boolean(selectedFrame) || (canManage && (showCreateModal || showAssetModal || showOrderDialog));
+  // A dismissed dialog leaves its last result visible without reading it twice.
+  const recordDialogFeedback = feedback => setCatalogNotice(feedback ? { ...feedback, announce: false } : null);
 
-  const generateSvgForSlots = (slots) => {
-    const width = 1080;
-    const height = 1920;
-    let rects = '';
+  const handleFrameSaved = stored => {
+    setFrames(previous => [stored, ...previous.filter(frame => frame.id !== stored.id)]);
+    setShowCreateModal(false);
+    setShowAssetModal(false);
+    setCatalogNotice(frameSuccess(`Bingkai “${stored.name}” tersimpan.`));
+    loadFrames();
+  };
 
-    slots.forEach((s, i) => {
-      rects += `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}" fill="#e2e8f0" rx="${s.borderRadius || 20}" />
-       <text x="${s.x + s.width / 2}" y="${s.y + s.height / 2 + 20}" font-family="sans-serif" font-size="64" font-weight="bold" fill="#94a3b8" text-anchor="middle">${slotPoseIndex(s, i) + 1}</text>`;
+  const handleCreateBlankFrame = async (name, slots, pending) => {
+    if (!canManage) throw frameSaveError('authorization', 403);
+    const stored = await savePhotoFrame(adminToken, pending, 'frame-blank-', imageUrl => ({
+      name, imageUrl, templateType: 'strip', layoutCount: slots.length,
+      paperSize: 'strip-2x6', orientation: 'portrait', printCopies: 2, active: true,
+      slotJson: JSON.stringify({ width: FRAME_PHOTO_WIDTH, height: FRAME_PHOTO_HEIGHT, slots }),
+    }), async () => {
+      let file;
+      try { file = await createBlankFramePhoto(); }
+      catch { throw frameSaveError('blank'); }
+      return stageFrameImage(file, 'bingkai-kosong.png', adminToken);
     });
-
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" height="100%">
-      <rect width="100%" height="100%" fill="#f8fafc" />
-      ${rects}
-    </svg>`;
-    return `data:image/svg+xml;base64,${btoa(svg)}`;
+    handleFrameSaved(stored);
   };
 
-  const handleCreateBlankFrame = async (name, slots = []) => {
-    try {
-      const imageUrl = await uploadFramePhoto(await createBlankFramePhoto(), 'bingkai-kosong.png',
-        getFramePhotoApiUrl(), adminToken);
-      const payload = {
-        name: name || 'Untitled Frame', imageUrl, templateType: 'strip',
-        layoutCount: slots.length, paperSize: 'strip-2x6', orientation: 'portrait',
-        printCopies: 2, active: true,
-        slotJson: JSON.stringify({ width: FRAME_PHOTO_WIDTH, height: FRAME_PHOTO_HEIGHT, slots }),
-      };
-
-      await requestFramePhoto('/api/admin/frames', adminToken, {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      });
-      loadFrames();
-      setShowCreateModal(false);
-    } catch (e) {
-      alert('Gagal membuat bingkai kosong: ' + e.message);
+  const updateFrame = async (id, changes) => {
+    if (!canManage) throw new Error('Hanya Owner yang dapat mengubah bingkai.');
+    const stored = await requestFramePhoto(`/api/admin/frames/${encodeURIComponent(id)}`, adminToken, {
+      method: 'PATCH', body: JSON.stringify(changes),
+    });
+    if (!validFrame(stored) || stored.id !== id || Object.entries(changes).some(([key, value]) => stored[key] !== value)) {
+      throw Object.assign(frameSaveError('unconfirmed'), { needsReload: true });
     }
+    setFrames(previous => previous.map(frame => frame.id === id ? stored : frame));
   };
 
-  const handleToggleActive = async (frame) => {
-    try {
-      const payload = { ...frame, active: !frame.active, id: frame.id.replace(/^custom_/, '') };
-      // Omit url, disabled etc that we added for UI
-      delete payload.url;
-      delete payload.photoCount;
-      delete payload.disabled;
-      delete payload.slots;
+  const handleDeleteFrame = async (id, name) => {
+    if (!canManage) throw frameSaveError('authorization', 403);
+    await requestFramePhoto(`/api/admin/frames/${encodeURIComponent(id)}`, adminToken, {
+      method: 'DELETE', expectedStatus: 204,
+    });
+    setFrames(previous => previous.filter(frame => frame.id !== id));
+    setSelectedFrameID(null);
+    setCatalogNotice(frameSuccess(`Bingkai “${name?.trim() || 'Tanpa nama'}” dihapus.`));
+  };
 
-      const rawId = frame.id.replace(/^custom_/, '');
-      await requestFramePhoto(`/api/admin/frames/${rawId}`, adminToken, {
-        method: 'PUT',
-        body: JSON.stringify(payload)
-      });
-      loadFrames();
-      setSelectedFrame(null);
-    } catch (e) {
-      alert('Gagal merubah status: ' + e.message);
+  const saveOrder = async (frameIds, expectedFrameIds) => {
+    if (!canManage) throw new Error('Hanya Owner yang dapat menyimpan urutan.');
+    const ack = await requestFramePhoto('/api/admin/frames/order', adminToken, {
+      method: 'PUT', body: JSON.stringify({frameIds, expectedFrameIds}),
+    });
+    let stored;
+    try { stored = checkedCatalog(ack); }
+    catch (error) { error.needsReload = true; throw error; }
+    if (stored.length !== frameIds.length || stored.some((frame, index) => frame.id !== frameIds[index])) {
+      const error = new Error('Urutan belum terkonfirmasi. Muat ulang untuk memeriksa hasilnya.');
+      error.needsReload = true;
+      throw error;
     }
+    setFrames(stored);
+    setCatalogNotice(frameSuccess('Urutan tersimpan. Berlaku untuk sesi foto baru.'));
   };
 
-  const handleDeleteFrame = async (id) => {
-    try {
-      const rawId = id.replace(/^custom_/, '');
-      await requestFramePhoto(`/api/admin/frames/${rawId}`, adminToken, {
-        method: 'DELETE'
-      });
-      loadFrames();
-      setSelectedFrame(null);
-    } catch (e) {
-      alert('Gagal menghapus: ' + e.message);
-    }
-  };
-
-  const handleFrameClick = (frame) => {
-    setSelectedFrame(frame);
+  const handleFrameClick = (frame, trigger) => {
+    frameTrigger.current = trigger;
+    setSelectedFrameID(frame.id);
   };
 
   return (
-    <div className="flex flex-col h-full bg-[#f1f2f4] overflow-hidden p-6 rounded-xl border border-gray-200 shadow-sm">
-      {/* Header */}
-      <div className="flex justify-between items-center mb-6">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900 m-0">Manajemen Bingkai</h2>
-          <p className="text-gray-500 text-sm mt-1">Buat dan kelola bingkai photobooth Anda</p>
-        </div>
-        <button
-          onClick={() => setShowCreateModal(true)}
-          className="bg-[#3b82f6] hover:bg-blue-600 text-white font-medium py-2 px-4 rounded-lg flex items-center gap-2 transition-colors"
-        >
-          <Plus size={18} /> Buat Baru
-        </button>
-      </div>
+    <section className="jw-asset-page" data-admin-assets="foto">
+      <AdminFrameCatalog
+        canManage={canManage} createRef={createTrigger} onCreate={() => setShowCreateModal(true)}
+        frames={filteredFrames} total={frames.length} view={viewMode} onView={setViewMode}
+        query={searchQuery} onQuery={setSearchQuery} loading={loadingFrames} failed={frameError}
+        onRetry={loadFrames} onInspect={handleFrameClick}
+        orderRef={orderTrigger} onOrder={frames.length > 1 ? () => setShowOrderDialog(true) : undefined}
+        managementReady={!loadingFrames && !frameError}
+        notice={canManage && !dialogOpen ? catalogNotice : null} onNoticeDismiss={() => setCatalogNotice(null)} onNoticeReload={loadFrames} />
 
-      {/* Toolbar */}
-      <div className="flex justify-between items-center bg-white p-2 rounded-lg border border-gray-200 mb-6 shadow-sm">
-        <div className="flex-1 max-w-2xl relative">
-          <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <input
-            type="text"
-            placeholder="Search by name..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 bg-transparent border-none focus:ring-0 text-sm text-gray-700 outline-none"
-          />
-        </div>
-        <div className="flex items-center gap-4 border-l border-gray-200 pl-4 ml-4">
-          <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-md">
-            <button 
-              onClick={() => setViewMode('grid')}
-              className={`p-1 rounded shadow-sm transition-colors ${viewMode === 'grid' ? 'bg-[#3b82f6] text-white' : 'text-gray-500 hover:text-gray-700'}`}
-            >
-              <Grid size={16} />
-            </button>
-            <button 
-              onClick={() => setViewMode('list')}
-              className={`p-1 rounded shadow-sm transition-colors ${viewMode === 'list' ? 'bg-[#3b82f6] text-white' : 'text-gray-500 hover:text-gray-700'}`}
-            >
-              <List size={16} />
-            </button>
-          </div>
-          <button className="flex items-center gap-2 text-sm font-medium text-gray-700 hover:text-gray-900">
-            <ChevronDown size={16} /> Newest
-          </button>
-        </div>
-      </div>
-
-      {/* Gallery */}
-      <div className="flex-1 overflow-auto">
-        {viewMode === 'grid' ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-6">
-            {filteredFrames.map(frame => (
-              <div
-                key={frame.id}
-                className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-md transition-shadow group flex flex-col cursor-pointer"
-                onClick={() => handleFrameClick(frame)}
-              >
-                <div
-                  className="p-4 bg-gray-50 aspect-[3/4] flex items-center justify-center relative overflow-hidden"
-                  style={{
-                    backgroundImage: 'repeating-linear-gradient(45deg, #e5e7eb 25%, transparent 25%, transparent 75%, #e5e7eb 75%, #e5e7eb), repeating-linear-gradient(45deg, #e5e7eb 25%, #f9fafb 25%, #f9fafb 75%, #e5e7eb 75%, #e5e7eb)',
-                    backgroundPosition: '0 0, 10px 10px',
-                    backgroundSize: '20px 20px'
-                  }}
-                >
-                  {frame.url && !frame.url.startsWith('data:image/svg+xml') && !frame.url.startsWith('data:image/gif') ? (
-                    <div className="relative w-full h-full flex items-center justify-center group-hover:scale-105 transition-transform">
-                      <img src={frame.url} alt={frame.name} className="absolute inset-0 m-auto max-w-full max-h-full object-contain drop-shadow-md z-10" />
-                      <SavedFrameSlotLabels frame={frame} />
-                    </div>
-                  ) : (
-                    <img src={generateSvgForSlots(readSmartFrameSlots(frame.slotJson))} alt={frame.name} className="max-w-full max-h-full object-contain drop-shadow-md group-hover:scale-105 transition-transform" />
-                  )}
-                  {!frame.active && (
-                    <div className="absolute top-2 right-2 bg-gray-800 text-white text-[10px] px-2 py-1 rounded font-bold">INACTIVE</div>
-                  )}
-                </div>
-                <div className="p-3 border-t border-gray-100 flex justify-between items-center">
-                  <div className="font-semibold text-xs text-gray-800 truncate">{frame.name || 'Untitled Frame'}</div>
-                </div>
-              </div>
-            ))}
-            {filteredFrames.length === 0 && (
-              <div className="col-span-full py-20 text-center text-gray-400">
-                <div className="inline-block p-4 bg-white rounded-full mb-4 shadow-sm"><Search size={32} /></div>
-                <p>Tidak ada frame yang ditemukan.</p>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-4">
-            {filteredFrames.map(frame => (
-              <div 
-                key={frame.id}
-                className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-md transition-shadow group flex items-center cursor-pointer p-4"
-                onClick={() => handleFrameClick(frame)}
-              >
-                <div 
-                  className="w-24 h-32 bg-gray-50 flex-shrink-0 flex items-center justify-center relative overflow-hidden rounded-lg border border-gray-200"
-                  style={{
-                    backgroundImage: 'repeating-linear-gradient(45deg, #e5e7eb 25%, transparent 25%, transparent 75%, #e5e7eb 75%, #e5e7eb), repeating-linear-gradient(45deg, #e5e7eb 25%, #f9fafb 25%, #f9fafb 75%, #e5e7eb 75%, #e5e7eb)',
-                    backgroundPosition: '0 0, 10px 10px',
-                    backgroundSize: '20px 20px'
-                  }}
-                >
-                  {frame.url && !frame.url.startsWith('data:image/svg+xml') && !frame.url.startsWith('data:image/gif') ? (
-                    <div className="relative w-full h-full flex items-center justify-center group-hover:scale-105 transition-transform">
-                      <img src={frame.url} alt={frame.name} className="absolute inset-0 m-auto max-w-full max-h-full object-contain drop-shadow-md z-10" />
-                      <SavedFrameSlotLabels frame={frame} />
-                    </div>
-                  ) : (
-                    <img src={generateSvgForSlots(readSmartFrameSlots(frame.slotJson))} alt={frame.name} className="max-w-full max-h-full object-contain drop-shadow-md group-hover:scale-105 transition-transform" />
-                  )}
-                </div>
-                <div className="ml-6 flex-1">
-                  <h4 className="font-bold text-gray-900 text-lg mb-1">{frame.name || 'Untitled Frame'}</h4>
-                  <p className="text-sm text-gray-500">
-                    {(() => {
-                      try {
-                        return readSmartFrameSlots(frame.slotJson).length;
-                      } catch {
-                        return 0;
-                      }
-                    })()} Kotak Foto
-                  </p>
-                </div>
-                <div className="mr-4">
-                  <span className={`px-3 py-1 text-xs font-bold rounded-full ${frame.active ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-600'}`}>
-                    {frame.active ? 'Aktif' : 'Tidak Aktif'}
-                  </span>
-                </div>
-              </div>
-            ))}
-            {filteredFrames.length === 0 && (
-              <div className="py-20 text-center text-gray-400 w-full">
-                <div className="inline-block p-4 bg-white rounded-full mb-4 shadow-sm"><Search size={32} /></div>
-                <p>Tidak ada frame yang ditemukan.</p>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      {canManage && showOrderDialog && <FrameOrderDialog initialFrames={catalog} restoreFocusRef={orderTrigger}
+        onClose={() => setShowOrderDialog(false)} onSave={saveOrder} onReload={loadFrames} onFeedback={recordDialogFeedback} />}
 
       {/* Modals */}
       {selectedFrame && (
-        <FrameOptionsModal
-          frame={selectedFrame}
-          onClose={() => setSelectedFrame(null)}
-          onToggleActive={handleToggleActive}
-          onDelete={handleDeleteFrame}
+        <FrameInspector
+          key={selectedFrame.id} frame={selectedFrame} canManage={canManage && !frameError && !loadingFrames}
+          onClose={closeFrameOptions} restoreFocusRef={frameTrigger}
+          onRename={(frame, name) => updateFrame(frame.id, {name})}
+          onToggleActive={frame => updateFrame(frame.id, {active: !frame.active})}
+          onDelete={id => handleDeleteFrame(id, selectedFrame.name)} onFeedback={recordDialogFeedback}
         />
       )}
 
-      {showCreateModal && (
+      {canManage && showCreateModal && (
         <CreateFrameModal
-          onClose={() => setShowCreateModal(false)}
+          restoreFocusRef={createTrigger}
+          onClose={() => setShowCreateModal(false)} onRefreshCatalog={loadFrames} onFeedback={recordDialogFeedback}
           onOpenAsset={() => {
             setShowCreateModal(false);
             setShowAssetModal(true);
@@ -361,27 +253,21 @@ export default function FrameManager({ adminToken }) {
         />
       )}
 
-      {showAssetModal && (
+      {canManage && showAssetModal && (
         <AddAssetModal
-          adminToken={adminToken}
+          adminToken={adminToken} restoreFocusRef={createTrigger}
           onClose={() => setShowAssetModal(false)}
-          onAssetSelected={async (assetUrl, layout) => {
-            await requestFramePhoto('/api/admin/frames', adminToken, {
-              method: 'POST', body: JSON.stringify(makeSmartFramePayload(assetUrl, layout)),
-            });
-            setShowAssetModal(false);
-            loadFrames();
-          }}
+          onAssetSaved={handleFrameSaved} onRefreshCatalog={loadFrames} onFeedback={recordDialogFeedback}
         />
       )}
-    </div>
+    </section>
   );
 }
 
 // ==============================================
 // CREATE FRAME MODAL
 // ==============================================
-function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
+function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank, restoreFocusRef, onRefreshCatalog, onFeedback }) {
   const templates = [
     { id: 1, name: 'Rect Triple Strip', type: 'blank', desc: '6 placeholders · rect', slots: [{ x: 40, y: 40, width: 480, height: 586, borderRadius: 0 }, { x: 560, y: 40, width: 480, height: 586, borderRadius: 0 }, { x: 40, y: 666, width: 480, height: 586, borderRadius: 0 }, { x: 560, y: 666, width: 480, height: 586, borderRadius: 0 }, { x: 40, y: 1292, width: 480, height: 586, borderRadius: 0 }, { x: 560, y: 1292, width: 480, height: 586, borderRadius: 0 }] },
     { id: 2, name: 'Rounded Triple Strip', type: 'blank', desc: '6 placeholders · rounded', slots: [{ x: 40, y: 40, width: 480, height: 586, borderRadius: 30 }, { x: 560, y: 40, width: 480, height: 586, borderRadius: 30 }, { x: 40, y: 666, width: 480, height: 586, borderRadius: 30 }, { x: 560, y: 666, width: 480, height: 586, borderRadius: 30 }, { x: 40, y: 1292, width: 480, height: 586, borderRadius: 30 }, { x: 560, y: 1292, width: 480, height: 586, borderRadius: 30 }] },
@@ -405,10 +291,19 @@ function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
 
   const [frameName, setFrameName] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const saving = useRef(false);
+  const submission = useRef({});
 
-  const blankTemplatesCount = templates.filter(t => t.type === 'blank').length;
+  const close = () => {
+    if (saving.current) return;
+    if (submission.current.unconfirmed) onRefreshCatalog();
+    onClose();
+  };
 
-  const handleCreateSubmit = () => {
+  const handleCreateSubmit = async () => {
+    if (saving.current) return;
     let dummySlots = [];
     if (selectedTemplateId) {
       const t = templates.find(temp => temp.id === selectedTemplateId);
@@ -435,59 +330,41 @@ function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
         }
       }
     }
-    onSelectBlank(frameName || 'Untitled Frame', dummySlots);
+    saving.current = true;
+    setBusy(true);
+    try { await onSelectBlank(frameName || 'Untitled Frame', dummySlots, submission.current); }
+    catch (cause) {
+      const issue = frameMutationFailure('create', cause);
+      setFeedback(issue);
+      onFeedback(issue);
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-
-        <div className="flex justify-between items-center p-5 border-b border-gray-100">
-          <div><h3 className="text-xl font-bold text-gray-900">Buat Bingkai Baru</h3><p className="text-sm text-gray-500">Ukuran tetap: {FRAME_PHOTO_SIZE_TEXT}</p></div>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-full p-1 transition-colors">
-            <X size={20} />
-          </button>
+    <AdminDialog open title="Buat Bingkai Baru" description={`Ukuran tetap: ${FRAME_PHOTO_SIZE_TEXT}`} className="jw-asset-dialog jw-asset-create-dialog"
+      restoreFocusRef={restoreFocusRef} dismissDisabled={busy} onOpenChange={open => { if (!open) close(); }}>
+      <div className="jw-asset-dialog-scroll">
+        <div className="jw-asset-template-heading">
+          <h4>Templat kosong</h4>
+          <AdminButton type="button" variant="outline" disabled={busy} onClick={() => {
+            if (submission.current.unconfirmed) onRefreshCatalog();
+            onOpenAsset();
+          }}><Plus size={14} aria-hidden="true"/> Unggah file</AdminButton>
         </div>
-
-        <div className="flex-1 overflow-auto p-6 bg-gray-50/50">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
-            <button
-              className="bg-white border-2 border-blue-500 rounded-xl p-6 flex flex-col items-center justify-center gap-4 hover:bg-blue-50 transition-colors shadow-sm"
-            >
-              <div className="text-gray-400"><File size={40} strokeWidth={1.5} /></div>
-              <span className="font-bold text-gray-800">Bingkai Kosong</span>
-            </button>
-            <button
-              onClick={onOpenAsset}
-              className="bg-white border border-gray-200 rounded-xl p-6 flex flex-col items-center justify-center gap-4 hover:border-gray-400 hover:bg-gray-50 transition-all shadow-sm"
-            >
-              <div className="text-gray-400"><Plus size={40} strokeWidth={1.5} /></div>
-              <span className="font-bold text-gray-800">Add from files</span>
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between border-b border-gray-200 mb-6">
-            <div className="flex gap-6">
-              <div className="pb-3 font-semibold text-sm flex items-center gap-2 border-b-2 border-blue-500 text-blue-600">
-                Blank templates <span className="bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full text-xs">{blankTemplatesCount}</span>
-              </div>
-            </div>
-            <div className="pb-3 flex items-center gap-2 text-sm text-gray-600">
-              Urutkan <button className="font-semibold flex items-center gap-1 hover:text-gray-900">Popularitas <ChevronDown size={14} /></button>
-            </div>
-          </div>
-
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
             {templates.filter(t => t.type === 'blank').map(t => (
-              <div
-                key={t.id}
-                className="cursor-pointer group"
+              <AdminButton type="button" variant="ghost" key={t.id} disabled={busy}
+                className="jw-asset-template group"
+                aria-pressed={selectedTemplateId === t.id}
                 onClick={() => {
                   setSelectedTemplateId(t.id);
                   setFrameName(t.name);
                 }}
               >
-                <div className={`bg-white border-2 rounded-lg p-2 aspect-[3/4] mb-2 shadow-sm group-hover:shadow-md transition-all ${selectedTemplateId === t.id ? 'border-blue-500' : 'border-gray-200 group-hover:border-blue-300'}`}>
+                <div className={`bg-admin-background border-2 rounded-lg p-2 aspect-[3/4] mb-2 shadow-sm group-hover:shadow-md transition-all ${selectedTemplateId === t.id ? 'border-admin-ring' : 'border-admin-input group-hover:border-admin-ring'}`}>
                   <div
                     className="w-full h-full rounded p-2 relative overflow-hidden"
                     style={{ background: t.type === 'public' ? t.bg : '#f8fafc' }}
@@ -514,31 +391,28 @@ function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
                   </div>
                 </div>
                 <div className="flex flex-col mt-1">
-                  <div className="text-sm font-semibold text-gray-800 truncate">{t.name}</div>
-                  {t.desc && <div className="text-[10px] text-gray-500 truncate">{t.desc}</div>}
+                  <div className="text-sm font-semibold text-admin-foreground truncate">{t.name}</div>
+                  {t.desc && <div className="text-[10px] text-admin-muted-foreground truncate">{t.desc}</div>}
                 </div>
-              </div>
+              </AdminButton>
             ))}
           </div>
         </div>
 
-        <div className="p-4 border-t border-gray-100 bg-white flex justify-between items-center">
-          <input
-            type="text"
-            placeholder="Untitled Frame"
-            value={frameName}
+        <FrameMutationAlert feedback={feedback} />
+        <div className="jw-asset-actions">
+          <AdminInput
+            type="text" aria-label="Nama bingkai"
+            placeholder="Nama bingkai"
+            value={frameName} disabled={busy}
             onChange={(e) => setFrameName(e.target.value)}
-            className="border border-gray-200 rounded-lg px-3 py-2 text-sm w-64 outline-none focus:border-blue-500"
+            className="jw-asset-name-input"
           />
-          <button
-            onClick={handleCreateSubmit}
-            className="bg-blue-500 hover:bg-blue-600 text-white font-bold py-2 px-6 rounded-lg transition-colors"
-          >
-            {selectedTemplateId ? 'Gunakan Terpilih' : 'Buat Bingkai Kosong'}
-          </button>
+          <AdminButton type="button" onClick={handleCreateSubmit} disabled={busy}>
+            {busy ? 'Menyimpan…' : selectedTemplateId ? 'Gunakan Terpilih' : 'Buat Bingkai Kosong'}
+          </AdminButton>
         </div>
-      </div>
-    </div>
+    </AdminDialog>
   );
 }
 
@@ -546,23 +420,38 @@ function CreateFrameModal({ onClose, onOpenAsset, onSelectBlank }) {
 // ==============================================
 // ADD ASSET MODAL
 // ==============================================
-function AddAssetModal({ onClose, onAssetSelected, adminToken }) {
+function AddAssetModal({ onClose, onAssetSaved, onRefreshCatalog, adminToken, restoreFocusRef, onFeedback }) {
   const [assets, setAssets] = useState([]);
+  const [assetsLoading, setAssetsLoading] = useState(true);
+  const [assetsFailed, setAssetsFailed] = useState(false);
+  const [assetsRetry, setAssetsRetry] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
   const [fileError, setFileError] = useState('');
 
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const fileInputRef = useRef(null);
+  const uploadTrigger = useRef(null);
 
   useEffect(() => {
-    requestFramePhoto('/api/admin/frames', adminToken).then(res => {
-      setAssets(Array.isArray(res) ? res : res?.data || []);
-    }).catch(e => console.error(e));
-  }, [adminToken]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setAssetsLoading(true);
+    setAssetsFailed(false);
+    requestFramePhoto('/api/admin/frames', adminToken, { signal }).then(res => {
+      const list = Array.isArray(res) ? res : res?.data;
+      if (!Array.isArray(list)) throw new Error('invalid asset list');
+      if (!signal.aborted) setAssets(list);
+    }).catch(() => {
+      if (!signal.aborted) setAssetsFailed(true);
+    }).finally(() => {
+      if (!signal.aborted) setAssetsLoading(false);
+    });
+    return () => controller.abort();
+  }, [adminToken, assetsRetry]);
 
   const [draft, setDraft] = useState(null);
   const cycle = useRef(0);
-  const uploaded = useRef(null);
+  const submission = useRef({});
   useEffect(() => () => { cycle.current++; }, []);
 
   const prepareFrame = async (readFile, source = null) => {
@@ -572,7 +461,7 @@ function AddAssetModal({ onClose, onAssetSelected, adminToken }) {
     try {
       const scanned = await detectSmartFrameFile(await readFile());
       if (cycle.current === request) {
-        uploaded.current = scanned.convertedColorKey ? null : source;
+        submission.current.imageUrl = scanned.convertedColorKey ? null : source;
         setDraft(scanned);
       }
     } catch (error) {
@@ -587,12 +476,26 @@ function AddAssetModal({ onClose, onAssetSelected, adminToken }) {
 
   const handleUpload = file => { if (file) prepareFrame(() => file); };
 
-  const saveSmartFrame = async layout => {
+  const saveSmartFrame = async (layout, draftName) => {
+    const { name, error } = checkFrameName(draftName);
+    if (error) throw new Error(error);
     requireFramePhotoSize(layout.width, layout.height);
-    if (!uploaded.current) uploaded.current = await uploadFramePhoto(layout.blob,
-      layout.convertedColorKey ? layout.originalName.replace(/\.[^/.]+$/, '') + '_transparent.png' : layout.originalName,
-      getFramePhotoApiUrl(), adminToken);
-    await onAssetSelected(uploaded.current, layout);
+    const stored = await savePhotoFrame(adminToken, submission.current, 'frame-upload-',
+      imageUrl => makeSmartFramePayload(imageUrl, layout, name),
+      () => stageFrameImage(layout.blob,
+        layout.convertedColorKey ? layout.originalName.replace(/\.[^/.]+$/, '') + '_transparent.png' : layout.originalName, adminToken),
+    );
+    onAssetSaved(stored);
+  };
+
+  const cancelSmartFrame = () => {
+    cycle.current++;
+    if (submission.current.unconfirmed) onRefreshCatalog();
+    submission.current = {};
+    setIsUploading(false);
+    setFileError('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    setDraft(null);
   };
 
   const useExistingAsset = assetUrl => {
@@ -623,82 +526,53 @@ function AddAssetModal({ onClose, onAssetSelected, adminToken }) {
     }
   };
 
-  if (draft) return <SmartFrameDialog draft={draft} onConfirm={saveSmartFrame}
-    onCancel={() => { uploaded.current = null; setDraft(null); }} />;
-
-  return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl flex flex-col overflow-hidden">
-        <div className="p-5 border-b border-gray-100 flex justify-between items-center bg-white z-10">
-          <h3 className="text-xl font-bold text-gray-900">Tambahkan Aset dari File</h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-700"><X size={24} /></button>
-        </div>
-
-        <div className="flex-1 overflow-auto p-6 bg-gray-50 flex flex-col gap-6" style={{ maxHeight: '70vh' }}>
-
-          <div className="flex justify-between items-center">
-            <button className="text-gray-500 font-semibold text-sm hover:text-gray-800">Refresh Aset</button>
-            <button className="flex items-center gap-1 border border-gray-200 bg-white rounded-md px-3 py-1.5 text-sm text-gray-600 font-medium hover:bg-gray-50">
-              Terbaru dulu <ChevronDown size={14} />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-4">
-            {assets.slice(0, 10).map((asset, i) => (
-              <div
-                key={i}
+  return <>
+    <input type="file" accept="image/png, image/jpeg" hidden ref={fileInputRef} onChange={handleFileChange} />
+    {draft ? <SmartFrameDialog draft={draft} onConfirm={saveSmartFrame} onCancel={cancelSmartFrame}
+        onReplace={() => fileInputRef.current?.click()} preparing={isUploading} fileError={fileError}
+        restoreFocusRef={restoreFocusRef} onFeedback={onFeedback} />
+      : <AdminDialog open title="Tambahkan Aset dari File" description="Pilih aset tersimpan atau unggah file baru."
+      className="jw-asset-dialog jw-asset-upload-dialog" initialFocusRef={uploadTrigger} restoreFocusRef={restoreFocusRef}
+      onOpenChange={open => { if (!open) onClose(); }}>
+      <div className="jw-asset-dialog-scroll">
+          <AdminStoredAssetPages assets={assets} kind="bingkai foto" loading={assetsLoading} failed={assetsFailed}
+            busy={isUploading} onRetry={() => setAssetsRetry(n => n + 1)}>
+            {page => page.map((asset, i) => (
+              <AdminButton type="button" variant="ghost"
+                key={asset.id || i} aria-label={asset.name || 'Aset tersimpan'}
+                disabled={isUploading}
                 onClick={() => useExistingAsset(asset.imageUrl || asset.url)}
-                className="bg-white rounded-lg border border-gray-200 aspect-square flex items-center justify-center p-2 relative group cursor-pointer hover:border-blue-400 shadow-sm overflow-hidden"
+                className="jw-asset-stored group"
               >
-                <img src={asset.imageUrl || asset.url} alt="asset" className="max-w-full max-h-full object-contain" />
+                <img src={asset.imageUrl || asset.url} alt="" className="max-w-full max-h-full object-contain" />
                 <div className="absolute inset-x-0 bottom-0 bg-black/60 text-white text-[10px] p-1 truncate opacity-0 group-hover:opacity-100 transition-opacity">
                   {asset.name}
                 </div>
-                <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <button className="bg-red-500 text-white p-1 rounded hover:bg-red-600" onClick={e => e.stopPropagation()}><Trash2 size={12} /></button>
-                  <button className="bg-blue-500 text-white p-1 rounded hover:bg-blue-600" onClick={e => e.stopPropagation()}><Download size={12} /></button>
-                </div>
-              </div>
+              </AdminButton>
             ))}
-            {assets.length === 0 && (
-              <div className="col-span-full py-4 text-center text-gray-400 text-sm">Belum ada aset frame.</div>
-            )}
-          </div>
+          </AdminStoredAssetPages>
 
           <div
-            className={`border-2 border-dashed rounded-xl p-10 flex flex-col items-center justify-center text-center cursor-pointer transition-colors mt-4
-              ${isDraggingOver ? 'border-blue-500 bg-blue-50' : 'border-gray-300 bg-white hover:bg-gray-50 hover:border-gray-400'}`}
+            className="jw-asset-dropzone" data-dragging={isDraggingOver} aria-busy={isUploading}
             onDragOver={(e) => { e.preventDefault(); setIsDraggingOver(true); }}
             onDragLeave={() => setIsDraggingOver(false)}
-            onDrop={handleDrop}
-            onClick={() => fileInputRef.current?.click()}
+            onDrop={event => { event.preventDefault(); if (!isUploading) handleDrop(event); }}
           >
-            <UploadCloud size={36} className="text-gray-400 mb-3" />
-            <p className="text-gray-600 font-medium">Letakkan gambar di sini atau klik untuk memilih</p>
-            <p className="text-sm text-gray-600">PNG atau JPG · wajib {FRAME_PHOTO_SIZE_TEXT} (lebar × tinggi) · tanpa resize</p>
-            <input
-              type="file"
-              accept="image/png, image/jpeg"
-              className="hidden"
-              ref={fileInputRef}
-              onChange={handleFileChange}
-            />
-            {isUploading && <p className="text-blue-500 text-sm mt-2 font-bold animate-pulse">Mendeteksi kotak foto…</p>}
+            <AdminButton ref={uploadTrigger} type="button" variant="outline" disabled={isUploading} onClick={() => fileInputRef.current?.click()}>
+              <UploadCloud size={15} aria-hidden="true"/> Pilih file
+            </AdminButton>
+            <p className="text-admin-muted-foreground font-medium">Atau letakkan gambar di sini.</p>
+            <p className="text-sm text-admin-muted-foreground">PNG atau JPG · wajib {FRAME_PHOTO_SIZE_TEXT} (lebar × tinggi) · tanpa resize</p>
+            {isUploading && <p role="status" className="text-sm font-semibold">Mendeteksi kotak foto…</p>}
           </div>
 
-          {fileError && <p role="alert" className="text-sm font-medium text-red-700">{fileError}</p>}
+          {fileError && <p role="alert" className="text-sm font-medium text-admin-destructive">{fileError}</p>}
         </div>
 
-        <div className="p-4 border-t border-gray-100 bg-white flex justify-end gap-3">
-          <button onClick={onClose} className="bg-gray-500 hover:bg-gray-600 text-white font-bold py-2 px-6 rounded-lg text-sm transition-colors">
-            Batal
-          </button>
-          <button className="bg-gray-300 text-gray-500 cursor-not-allowed font-bold py-2 px-6 rounded-lg text-sm">
-            Buat Aset (0)
-          </button>
+        <div className="jw-asset-actions jw-asset-actions-end">
+          <AdminButton type="button" variant="outline" onClick={onClose}>Batal</AdminButton>
         </div>
-      </div>
-    </div>
-  );
+    </AdminDialog>}
+  </>;
 }
 

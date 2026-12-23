@@ -1,3 +1,4 @@
+import { readLocalDevicePin } from '../utils/kioskConfig.js';
 import React, { useState } from 'react';
 import DeviceSetupModal from './DeviceSetupModal.jsx';
 import { Settings } from './ui/icons.jsx';
@@ -53,7 +54,7 @@ const bottomSteps = [
   { id: 6, title: 'DOWNLOAD', desc: 'Dapatkan foto Anda secara instan', icon: icons.download, num: 6 },
 ];
 
-export default function LandingPage({ onStart }) {
+export default function LandingPage({ onStart, starting = false, startError }) {
   const [showDeviceSetup, setShowDeviceSetup] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [showPinPrompt, setShowPinPrompt] = useState(false);
@@ -64,7 +65,7 @@ export default function LandingPage({ onStart }) {
 
   const handlePinSubmit = (e) => {
     e.preventDefault();
-    const storedPin = JSON.parse(localStorage.getItem('potobox_kiosk_settings') || '{}').lockFullscreenPin || '000000';
+    const storedPin = readLocalDevicePin();
     if (pinInput === storedPin || storedPin === '') {
       setShowDeviceSetup(true);
       setShowPinPrompt(false);
@@ -132,8 +133,9 @@ export default function LandingPage({ onStart }) {
         </div>
 
         <div className="start-action-container">
-          <button className="primary-action start-btn" type="button" onClick={onStart}>
-            Mulai Foto
+          {startError && <p role="alert" className="booth-photo-error">{startError}</p>}
+          <button className="primary-action start-btn" type="button" onClick={onStart} disabled={starting}>
+            {starting ? 'Mengecek booth…' : 'Mulai Foto'}
           </button>
         </div>
       </section>

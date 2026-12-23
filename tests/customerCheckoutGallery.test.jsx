@@ -14,6 +14,8 @@ vi.mock('../src/utils/backendApi.js', () => ({
   backendRequest: vi.fn(),
   getBackendApiUrl: () => 'http://localhost:8787',
   reportMonitoringError: vi.fn(),
+  formatDateTime: value => value || '-',
+  formatCurrency: value => String(value),
 }));
 vi.mock('../src/utils/transactionLogger.js', () => ({ logTransaction: vi.fn() }));
 
@@ -166,15 +168,26 @@ describe('Admin wallet and gateway read errors', () => {
   it('uses the current admin session and does not display made-up balances on unsupported wallet data', async () => {
     backendRequest.mockRejectedValueOnce(Object.assign(new Error('unsupported'), { status: 501 }));
     await render(<WalletTab adminToken="fixture-admin-session" />);
-    expect(backendRequest).toHaveBeenCalledWith('/api/admin/wallet', 'fixture-admin-session');
-    expect(host.querySelector('[role="alert"]').textContent).toContain('belum tersedia');
+    expect(backendRequest).toHaveBeenCalledWith('/api/admin/wallet', 'fixture-admin-session', expect.objectContaining({cache:'no-store'}));
+    expect(host.querySelector('[role="status"]').textContent).toContain('tidak mendukung');
     expect(button('Tarik Dana')).toBeUndefined();
   });
 
-  it('does not display editable gateway keys if backend says configuration is unsupported', async () => {
-    backendRequest.mockRejectedValueOnce(Object.assign(new Error('unsupported'), { status: 501 }));
-    await render(<PaymentKeyTab adminToken="fixture-admin-session" />);
-    expect(host.querySelector('[role="alert"]').textContent).toContain('belum tersedia');
-    expect(host.querySelector('form')).toBeNull();
+  it('shows deployment-managed gateway status without fetching or displaying keys', async () => {
+    await render(<PaymentKeyTab />);
+    expect(host.textContent).toContain('dikelola oleh pengelola server');
+    expect(host.querySelector('form,input')).toBeNull();
+    expect(backendRequest).not.toHaveBeenCalled();
+  });
+
+  it('never labels old recorded totals as cash or offers withdrawal/settings even on a capable store', async () => {
+    backendRequest.mockResolvedValueOnce({ balance:5000, totalEarnings:8000, withdrawals:[
+      {id:'fixture-row',amount:3000,status:'pending'},
+    ]});
+    await render(<WalletTab adminToken="fixture-admin-session" />);
+    expect(host.textContent).toContain('bukan saldo bank atau bukti pencairan');
+    expect(host.textContent).toContain('pending');
+    expect(host.querySelector('input')).toBeNull();
+    expect(button('Tarik Dana')).toBeUndefined();
   });
 });

@@ -6,7 +6,7 @@ const paymentIsPaid = payment => ['paid', 'success'].includes(payment?.status);
 const paymentHasFailed = payment => ['failed', 'expired', 'cancelled', 'canceled'].includes(payment?.status);
 const statusUnknown = 'Pembayaran belum terverifikasi. Cek status sebelum mencoba bayar lagi.';
 
-export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, title = 'PEMBAYARAN', description = 'Scan QRIS di bawah ini menggunakan aplikasi e-wallet Anda', showFeatures = false }) {
+export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, title = 'PEMBAYARAN', description = 'Scan QRIS di bawah ini menggunakan aplikasi e-wallet Anda', showFeatures = false, apiBase }) {
   const [isSimulating, setIsSimulating] = useState(false);
   const [paymentError, setPaymentError] = useState('');
   const [pendingCheckout, setPendingCheckout] = useState(null);
@@ -38,7 +38,7 @@ export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, ti
     return true;
   };
 
-  const fetchStatus = ({ session, payment }) => backendRequest(`/api/payments/${payment.id}`, null, {
+  const fetchStatus = ({ session, payment }) => backendRequest(`/api/payments/${payment.id}`, null, { apiBase,
     sessionToken: session.customerToken,
   });
 
@@ -142,7 +142,7 @@ export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, ti
         throw new Error('Format email tidak valid.');
       }
 
-      let session = orderDetails.backendSession || await backendRequest('/api/sessions', null, {
+      let session = orderDetails.backendSession || await backendRequest('/api/sessions', null, { apiBase,
         method: 'POST',
         body: JSON.stringify({
           status: 'created',
@@ -155,7 +155,7 @@ export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, ti
       if (activeAttempt.current !== attempt) return;
       if (!session?.id || !session.customerToken) throw new Error('Sesi pembayaran belum siap.');
       if (orderDetails.backendSession?.id && normalizedEmail && orderDetails.backendSession.email !== normalizedEmail) {
-        await backendRequest(`/api/sessions/${session.id}`, null, {
+        await backendRequest(`/api/sessions/${session.id}`, null, { apiBase,
           method: 'PATCH',
           sessionToken: session.customerToken,
           body: JSON.stringify({ email: normalizedEmail }),
@@ -164,7 +164,7 @@ export default function PaymentView({ orderDetails, onPaymentSuccess, onBack, ti
         session = { ...session, email: normalizedEmail };
       }
 
-      const payment = await backendRequest('/api/payments', null, {
+      const payment = await backendRequest('/api/payments', null, { apiBase,
         method: 'POST',
         sessionToken: session.customerToken,
         body: JSON.stringify({

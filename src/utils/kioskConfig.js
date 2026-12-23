@@ -1,6 +1,7 @@
-import { getBackendApiUrl } from './backendApi.js';
+import { backendRequest, getBackendApiUrl } from './backendApi.js';
 
 const STORAGE_KEY = 'potobox_kiosk_settings';
+const DEVICE_PIN_KEY = 'jiwalu_device_setup_pin';
 
 export const defaultSettings = {
   boothId: '',
@@ -97,10 +98,12 @@ export function getCameraProfiles(settings = getKioskSettings()) {
 // A paid customer can open only the actual saved primary, never a
 // synthesized defaults object. Camera 2 is usable only if it is the first
 // explicitly present enabled profile, not as recovery from an enabled Cam 1.
-export function getSavedBoothCameraProfile() {
-  let settings;
-  try { settings = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); }
-  catch { return null; }
+export function getSavedBoothCameraProfile(snapshot) {
+  let settings = snapshot;
+  if (snapshot === undefined) {
+    try { settings = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); }
+    catch { return null; }
+  }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null;
   const present = Array.isArray(settings.cameraProfiles) && settings.cameraProfiles.length
     ? ['camera-1', 'camera-2'].map((id, i) => {
@@ -126,29 +129,91 @@ export function getSavedBoothCameraProfile() {
   return profile;
 }
 
-export function saveKioskSettings(settings) {
+function prepareKioskSettings(settings) {
+  const cameraProfiles = normalizeCameraProfiles(settings);
+  const firstCamera = cameraProfiles[0];
+  return {
+    ...settings,
+    cameraProfiles,
+    // Preserve these legacy fields for existing kiosk configurations.
+    cameraDeviceId: firstCamera.deviceId,
+    cameraDeviceLabel: firstCamera.deviceLabel,
+    defaultCamera: firstCamera.facingMode,
+    mirrorCamera: firstCamera.mirror,
+    boothId: settings.boothId || createBoothId(),
+    publicFrontendUrl: trimTrailingSlash(settings.publicFrontendUrl),
+    publicGalleryBaseUrl: trimTrailingSlash(settings.publicGalleryBaseUrl),
+    backendApiUrl: trimTrailingSlash(settings.backendApiUrl),
+  };
+}
+
+// The Device Setup PIN belongs to this browser, not an active project or
+// the kiosk settings cache that a server sync may replace on reload.
+export function readLocalDevicePin() {
   try {
-    const cameraProfiles = normalizeCameraProfiles(settings);
-    const firstCamera = cameraProfiles[0];
-    const saved = {
-      ...settings,
-      cameraProfiles,
-      // Preserve these legacy fields for existing kiosk configurations.
-      cameraDeviceId: firstCamera.deviceId,
-      cameraDeviceLabel: firstCamera.deviceLabel,
-      defaultCamera: firstCamera.facingMode,
-      mirrorCamera: firstCamera.mirror,
-      boothId: settings.boothId || createBoothId(),
-      publicFrontendUrl: trimTrailingSlash(settings.publicFrontendUrl),
-      publicGalleryBaseUrl: trimTrailingSlash(settings.publicGalleryBaseUrl),
-      backendApiUrl: trimTrailingSlash(settings.backendApiUrl),
-    };
+    const local = localStorage.getItem(DEVICE_PIN_KEY);
+    if (local) return local;
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}')?.lockFullscreenPin || '000000';
+  } catch { return '000000'; }
+}
+export function saveLocalDevicePin(pin) {
+  if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) return false;
+  try { localStorage.setItem(DEVICE_PIN_KEY, pin); return true; }
+  catch { return false; }
+}
+
+export function saveKioskSettings(settings, { projectId = getActiveProjectId(), apiBase } = {}) {
+  try {
+    const saved = prepareKioskSettings(settings);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
-    saveKioskSettingsToServer(saved);
+    saveKioskSettingsToServer(saved, projectId, apiBase);
     return true;
   } catch (e) {
     console.error('Failed to save kiosk settings', e);
     return false;
+  }
+}
+
+function matchesSettingsReceipt(expected, acknowledged) {
+  if (expected === acknowledged) return true;
+  if (!expected || !acknowledged || typeof expected !== 'object' || typeof acknowledged !== 'object' ||
+      Array.isArray(expected) !== Array.isArray(acknowledged)) return false;
+  const keys = Object.keys(expected);
+  return keys.length === Object.keys(acknowledged).length &&
+    keys.every(key => Object.hasOwn(acknowledged,key) && matchesSettingsReceipt(expected[key], acknowledged[key]));
+}
+
+// Admin changes have one explicit destination. Do not optimistically replace
+// the live booth cache or reuse the Device Setup's best-effort sync path.
+export async function saveAdminKioskSettings({ settings, projectId = null, projectName, projectCover, adminToken, apiBase = getBackendApiUrl() }) {
+  const saved = prepareKioskSettings(settings);
+  const response = await backendRequest(
+    projectId ? '/api/admin/projects/' + encodeURIComponent(projectId) : '/api/settings',
+    projectId ? adminToken : null,
+    {
+      apiBase,
+      redirect: 'error',
+      method: projectId ? 'PATCH' : 'POST',
+      body: JSON.stringify(projectId ? { settings: saved, name: projectName, coverImage: projectCover } : saved),
+    }
+  );
+  const acknowledged = projectId ? response?.settings : response;
+  const expectedSettings = JSON.parse(JSON.stringify(saved));
+  const matchesProject = !projectId || (response?.id === projectId &&
+    (typeof projectName !== 'string' || response.name === projectName.trim()) &&
+    (typeof projectCover !== 'string' || (response.coverImage ?? response.cover ?? '') === projectCover));
+  if (!matchesProject || !matchesSettingsReceipt(expectedSettings, acknowledged)) {
+    throw new Error('Konfirmasi penyimpanan tidak lengkap. Muat ulang pengaturan sebelum mencoba lagi.');
+  }
+  try {
+    // Editing another project must never move or overwrite the current booth.
+    // Recheck after the request, since another tab can switch the project.
+    if (getActiveProjectId() === projectId && getBackendApiUrl() === apiBase) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(acknowledged));
+    }
+    return { settings: acknowledged, project: projectId ? response : null, cacheError: false };
+  } catch {
+    return { settings: acknowledged, project: projectId ? response : null, cacheError: true };
   }
 }
 
@@ -236,10 +301,9 @@ export async function syncKioskSettings() {
   }
 }
 
-export async function saveKioskSettingsToServer(settings) {
+export async function saveKioskSettingsToServer(settings, projectId = getActiveProjectId(), apiBase = getBackendApiUrl()) {
   try {
-    const projectId = getActiveProjectId();
-    const url = projectId ? `${getBackendApiUrl()}/api/settings?projectId=${projectId}` : `${getBackendApiUrl()}/api/settings`;
+    const url = projectId ? `${apiBase}/api/settings?projectId=${encodeURIComponent(projectId)}` : `${apiBase}/api/settings`;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

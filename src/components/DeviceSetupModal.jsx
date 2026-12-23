@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { listDslrCameras } from '../utils/dslr.js';
 import { cameraDisconnectedMessage, getCameraStreamForProfile, listVideoDevices, stopStream } from '../utils/camera.js';
-import { getKioskSettings, saveKioskSettings, getActiveProjectId, setActiveProjectId, syncKioskSettings, selectCameraDevice, applyRecoveredWebcam } from '../utils/kioskConfig.js';
-import { getBackendApiUrl } from '../utils/backendApi.js';
+import { getKioskSettings, normalizeCameraProfiles, defaultSettings, saveKioskSettings, readLocalDevicePin, saveLocalDevicePin, getActiveProjectId, setActiveProjectId, syncKioskSettings, selectCameraDevice, applyRecoveredWebcam } from '../utils/kioskConfig.js';
+import { backendRequest, getBackendApiUrl, getFramePhotoApiUrl } from '../utils/backendApi.js';
+import { readBoothSummary } from '../utils/boothProject.js';
 import { X, Lock, Camera, Download, Power, MonitorPlay, Globe, LayoutTemplate } from './ui/icons.jsx';
 
 export default function DeviceSetupModal({ onClose }) {
@@ -12,6 +13,7 @@ export default function DeviceSetupModal({ onClose }) {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState(getActiveProjectId() || '');
   const [loading, setLoading] = useState(false);
+  const [boothBinding, setBoothBinding] = useState({kind:'checking'});
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const [hardwareAttempt, setHardwareAttempt] = useState(0);
   const [previewError, setPreviewError] = useState('');
@@ -20,9 +22,11 @@ export default function DeviceSetupModal({ onClose }) {
   const verifiedRecovery = useRef(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [pinMode, setPinMode] = useState(false);
-  const [newPin, setNewPin] = useState(settings.lockFullscreenPin || '000000');
+  const [newPin, setNewPin] = useState(readLocalDevicePin);
   const videoRef = useRef(null);
 
+  const managedProject = boothBinding.kind === 'managed' && boothBinding.binding.project;
+  const canSaveHere = ['legacy','managed'].includes(boothBinding.kind) && !managedProject;
   const currentCamera = settings.cameraProfiles[0];
   const isWebcam = currentCamera.captureMode === 'webcam';
   const selectedOption = currentCamera.captureMode === 'dslr'
@@ -36,6 +40,7 @@ export default function DeviceSetupModal({ onClose }) {
     && !cameraOptions.some(option => option.key === selectedOption);
 
   useEffect(() => {
+    if (!canSaveHere) return;
     let cancelled = false;
     let stream;
     const video = videoRef.current;
@@ -79,20 +84,40 @@ export default function DeviceSetupModal({ onClose }) {
       stopStream(stream);
       if (video && video.srcObject === stream) video.srcObject = null;
     };
-  }, [currentCamera.id, currentCamera.captureMode, currentCamera.deviceId, currentCamera.deviceLabel, currentCamera.facingMode, previewAttempt]);
+  }, [currentCamera.id, currentCamera.captureMode, currentCamera.deviceId, currentCamera.deviceLabel, currentCamera.facingMode, previewAttempt, canSaveHere]);
 
   useEffect(() => {
-    let cancelled = false;
-    fetch(`${getBackendApiUrl()}/api/projects`).then(async response => {
-      if (response.ok) {
-        const data = await response.json();
-        if (!cancelled) setProjects(data?.data || []);
+    const request = new AbortController();
+    const timeout = setTimeout(() => request.abort(),6500);
+    let active = true;
+    readBoothSummary({signal:request.signal}).then(async context => {
+      if (!active || request.signal.aborted) return;
+      if (context.kind === 'managed' && context.binding.configured && !context.binding.project) {
+        const global = await backendRequest('/api/settings',null,{
+          apiBase:getFramePhotoApiUrl(),signal:request.signal,cache:'no-store',redirect:'error',
+        });
+        if (!global || typeof global !== 'object' || Array.isArray(global)) throw new Error('Global settings not available.');
+        if (!active || request.signal.aborted) return;
+        const loaded = { ...defaultSettings, ...global, boothId:global.boothId || getKioskSettings().boothId };
+        setSettings({ ...loaded, cameraProfiles:normalizeCameraProfiles(loaded) });
       }
-    }).catch(error => console.warn('Could not load projects', error));
-    return () => { cancelled = true; };
+      setBoothBinding(context);
+      if (context.kind !== 'legacy') return;
+      // Project-list failure needn't block ordinary legacy camera settings.
+      try {
+        const response = await fetch(`${getBackendApiUrl()}/api/projects`, { signal:request.signal });
+        if (response.ok) {
+          const data = await response.json();
+          if (active && !request.signal.aborted) setProjects(data?.data || []);
+        }
+      } catch { /* Legacy project choices are optional. */ }
+    }).catch(() => { if (active) setBoothBinding({kind:'error'}); })
+      .finally(() => clearTimeout(timeout));
+    return () => { active=false; clearTimeout(timeout); request.abort(); };
   }, []);
 
   useEffect(() => {
+    if (!canSaveHere) return;
     let cancelled = false;
     setWebcamError('');
     setDslrStatus('Mengecek Canon DSLR lewat backend booth…');
@@ -116,7 +141,7 @@ export default function DeviceSetupModal({ onClose }) {
       }
     });
     return () => { cancelled = true; };
-  }, [hardwareAttempt]);
+  }, [hardwareAttempt,canSaveHere]);
 
   const handleChange = (field, value) => {
     setSettings(prev => ({ ...prev, [field]: value }));
@@ -128,13 +153,22 @@ export default function DeviceSetupModal({ onClose }) {
   };
 
   const handleSave = () => {
+    if (managedProject && newPin !== readLocalDevicePin()) {
+      if (saveLocalDevicePin(newPin)) onClose();
+      else setErrorMsg('Masukkan PIN browser 6 digit untuk menyimpan.');
+      return;
+    }
+    if (!canSaveHere) return;
     const recovery = verifiedRecovery.current;
     const updated = recovery ? applyRecoveredWebcam(settings, recovery.profile, recovery.resolved) : settings;
-    if (saveKioskSettings({ ...updated, lockFullscreenPin: newPin })) onClose();
+    if (pinMode && !saveLocalDevicePin(newPin)) { setErrorMsg('Masukkan PIN browser 6 digit untuk menyimpan.'); return; }
+    const destination = boothBinding.kind === 'managed' && boothBinding.binding.configured ? { projectId:null, apiBase:getFramePhotoApiUrl() } : undefined;
+    if (saveKioskSettings({ ...updated, lockFullscreenPin: newPin }, destination)) onClose();
     else setErrorMsg('Pengaturan belum tersimpan. Coba tekan Save lagi.');
   };
 
   const handleProjectChange = async (projectId) => {
+    if (boothBinding.kind !== 'legacy') return;
     setSelectedProjectId(projectId);
     setActiveProjectId(projectId);
     setLoading(true);
@@ -157,21 +191,24 @@ export default function DeviceSetupModal({ onClose }) {
           <div style={styles.section}>
             <h3 style={styles.sectionTitle}><LayoutTemplate size={18}/> Profil Kiosk</h3>
             <div style={styles.card}>
-              <select 
-                style={styles.select}
-                disabled={loading}
-                value={selectedProjectId}
-                onChange={(e) => handleProjectChange(e.target.value)}
-              >
-                <option value="">Global / Default</option>
-                {projects.map(proj => (
-                  <option key={proj.id} value={proj.id}>{proj.name}</option>
-                ))}
-              </select>
-              <p style={styles.hint}>Kiosk ini akan menggunakan pengaturan dan harga dari proyek yang dipilih.</p>
+              {boothBinding.kind === 'legacy' ? <>
+                <select style={styles.select} disabled={loading} value={selectedProjectId}
+                  aria-label="Profil kiosk versi lama" onChange={event => { void handleProjectChange(event.target.value); }}>
+                  <option value="">Setelan umum</option>
+                  {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+                </select>
+                <p style={styles.hint}>Pilihan ini hanya berlaku di browser untuk backend versi lama.</p>
+              </> : <>
+                <strong>{boothBinding.kind === 'managed'
+                  ? boothBinding.binding.project?.name || (boothBinding.binding.configured ? 'Setelan umum' : 'Belum ditetapkan di server')
+                  : boothBinding.kind === 'checking' ? 'Mengecek proyek…' : 'Status proyek belum tersedia'}</strong>
+                <p style={styles.hint}>Hanya Owner dapat mengaktifkan proyek untuk sesi baru dari Admin → Proyek.</p>
+                {managedProject && <p style={styles.hint}>Ubah kamera dan timer proyek ini dari Edit proyek di Admin. Form perangkat di sini tidak menyimpan ke proyek aktif.</p>}
+              </>}
             </div>
           </div>
 
+          {canSaveHere && <>
           <div style={styles.section}>
             <h3 style={styles.sectionTitle}><Camera size={18}/> Camera</h3>
             <div style={styles.card}>
@@ -231,6 +268,8 @@ export default function DeviceSetupModal({ onClose }) {
             </div>
           </div>
 
+          </>}
+
           <div style={styles.section}>
             <h3 style={styles.sectionTitle}><Lock size={18}/> Lock Fullscreen PIN</h3>
             <div style={styles.card}>
@@ -253,6 +292,7 @@ export default function DeviceSetupModal({ onClose }) {
             </div>
           </div>
 
+          {canSaveHere && <>
           <div style={styles.section}>
             <h3 style={styles.sectionTitle}><Power size={18}/> Auto-Start Settings</h3>
             <div style={styles.card}>
@@ -300,12 +340,13 @@ export default function DeviceSetupModal({ onClose }) {
               <p style={styles.hint}>Mencegah gesture browser bawaan yang mengganggu pengalaman kiosk.</p>
             </div>
           </div>
+          </>}
 
         </div>
 
         <div style={styles.footer}>
           <button onClick={onClose} style={styles.btnCancel}>Cancel</button>
-          <button onClick={handleSave} disabled={loading} style={styles.btnSave}>Save</button>
+          <button onClick={handleSave} disabled={loading || (!canSaveHere && !(managedProject && newPin !== readLocalDevicePin()))} style={styles.btnSave}>{managedProject && newPin !== readLocalDevicePin() ? 'Simpan PIN browser' : 'Save'}</button>
         </div>
       </div>
     </div>

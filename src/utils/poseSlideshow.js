@@ -1,4 +1,5 @@
 import { BOOTH_GIF_MAX_SIDE } from './boothGifLimits.js';
+import { gifPhotoLayout } from './gifPhotoLayout.js';
 
 const POSES = 3;
 const POSE_DELAY = 92; // GIF centiseconds per still
@@ -60,8 +61,7 @@ async function readLocalPhoto(src, signal) {
       };
       image.onload = () => {
         cleanup();
-        if (image.naturalWidth < 4 || image.naturalHeight < 4 ||
-            image.naturalWidth * image.naturalHeight > 42000000) {
+        if (!gifPhotoLayout(image.naturalWidth,image.naturalHeight)) {
           reject(new Error('Ukuran foto GIF tidak valid.'));
         } else resolve(image);
       };
@@ -77,7 +77,7 @@ async function readLocalPhoto(src, signal) {
 // Accept the final camera-review order (including accepted retakes), not
 // editor group assignments, print crops, or previously sampled live motion.
 export async function createPoseSlideshowClip(photos, signal, {
-  readPhoto = readLocalPhoto, createCanvas = () => document.createElement('canvas'),
+  cameraLayout, readPhoto = readLocalPhoto, createCanvas = () => document.createElement('canvas'),
 } = {}) {
   if (photos.length < POSES) return null;
   const canvas = createCanvas();
@@ -87,11 +87,16 @@ export async function createPoseSlideshowClip(photos, signal, {
       signal.throwIfAborted();
       const image = await readPhoto(pose?.src, signal);
       signal.throwIfAborted();
-      const w = image.naturalWidth, h = image.naturalHeight;
+      const natural = gifPhotoLayout(image.naturalWidth,image.naturalHeight);
+      if (!natural) throw new Error('Ukuran foto GIF tidak valid.');
+      const {width:w,height:h} = natural;
       if (!frames.length) {
-        const scale = Math.min(1, BOOTH_GIF_MAX_SIDE / Math.max(w,h));
-        canvas.width = Math.max(4, Math.round(w*scale));
-        canvas.height = Math.max(4, Math.round(h*scale));
+        const layout = gifPhotoLayout(cameraLayout?.width,cameraLayout?.height) || natural;
+        const scale = Math.min(1, BOOTH_GIF_MAX_SIDE / Math.max(layout.width,layout.height));
+        const width = Math.round(layout.width*scale), height = Math.round(layout.height*scale);
+        if (Math.min(width,height) < 4) throw new Error('Rasio kamera tidak tersedia untuk GIF.');
+        canvas.width = width;
+        canvas.height = height;
       }
       const ctx = canvas.getContext('2d', {willReadFrequently:true});
       if (!ctx) throw new Error('Browser tidak dapat menyiapkan GIF.');

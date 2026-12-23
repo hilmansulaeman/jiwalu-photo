@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"urbanmenphoto/backend/app/models"
@@ -25,6 +26,7 @@ type lanGalleryConfig struct {
 	address string
 	prefix  netip.Prefix
 	secret  []byte
+	ready   func() bool // checks the existing listener and original interface; never opens a connection
 }
 
 var qrCapSyntax = regexp.MustCompile("^[a-zA-Z0-9_-]{43}$")
@@ -45,34 +47,37 @@ func (s *Server) StartLANGallery(address, subnet, interfaceName, keyHex string) 
 		prefix != prefix.Masked() || !prefix.Addr().Is4() || prefix.Bits() < 16 || prefix.Bits() > 30 || !prefix.Contains(addr.Addr()) {
 		return errors.New("gallery requires a private IPv4 address/subnet and a 32-byte key; booth API must remain loopback")
 	}
-	iface, err := net.InterfaceByName(interfaceName)
-	if err != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-		return errors.New("gallery interface is not up")
-	}
-	addrs, err := iface.Addrs()
-	if err != nil {
-		return err
-	}
-	matched := false
-	for _, candidate := range addrs {
-		assigned, err := netip.ParsePrefix(candidate.String())
-		if err == nil && assigned.Addr() == addr.Addr() && assigned.Masked() == prefix {
-			matched = true
-			break
-		}
-	}
-	if !matched {
-		return errors.New("gallery address and subnet must match the selected interface")
+	if !galleryInterfaceMatches(interfaceName, addr.Addr(), prefix) {
+		return errors.New("gallery address and subnet must match the active selected interface")
 	}
 	listener, err := net.Listen("tcp4", addr.String())
 	if err != nil {
 		return err
 	}
-	s.lanGallery = &lanGalleryConfig{address: addr.String(), prefix: prefix, secret: key}
+	var stopped atomic.Bool
+	s.lanGallery = &lanGalleryConfig{address: addr.String(), prefix: prefix, secret: key,
+		ready: func() bool { return !stopped.Load() && galleryInterfaceMatches(interfaceName, addr.Addr(), prefix) }}
 	api := &http.Server{Handler: http.HandlerFunc(s.serveLANGallery), ReadHeaderTimeout: 4 * time.Second,
 		ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 8192}
-	go func() { _ = api.Serve(listener) }()
+	go func() { defer stopped.Store(true); _ = api.Serve(listener) }()
 	return nil
+}
+
+func galleryInterfaceMatches(name string, addr netip.Addr, prefix netip.Prefix) bool {
+	iface, err := net.InterfaceByName(name)
+	if err != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		return false
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return false
+	}
+	for _, entry := range addrs {
+		if p, err := netip.ParsePrefix(entry.String()); err == nil && p.Addr() == addr && p.Masked() == prefix {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) lanGalleryOrigin() string {

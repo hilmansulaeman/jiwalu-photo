@@ -129,12 +129,12 @@ async function receive(blob, renderLoaded = true) {
   await act(async () => frame(blob));
   if (renderLoaded) await markDisplayed();
 }
-async function markDisplayed(alt = 'Live preview Canon USB') {
+async function markDisplayed(alt = 'Live preview Canon USB', [width,height] = [960,640]) {
   const img = [...host.querySelectorAll('img')].find(el => el.alt === alt);
   Object.defineProperties(img, {
     currentSrc: { value: img.getAttribute('src'), configurable: true },
-    naturalWidth: { value: 960, configurable: true },
-    naturalHeight: { value: 640, configurable: true },
+    naturalWidth: { value: width, configurable: true },
+    naturalHeight: { value: height, configurable: true },
   });
   await act(async () => img.dispatchEvent(new Event('load')));
 }
@@ -469,7 +469,7 @@ describe('Complete customer Canon preview flow', () => {
     expect(clip.frames.map(item=>item.poseIndex)).toEqual(Array.from({length:count},(_,index)=>index));
     expect(editor.mock.lastCall[0].photos.map(photo=>photo.src)).toEqual(poses);
     expect(captureMacStill).not.toHaveBeenCalled();
-    expect(fetch.mock.calls.map(([url])=>new URL(url,window.location.origin).pathname)).toEqual(['/api/settings','/api/sessions','/api/payments','/api/frames']);
+    expect(fetch.mock.calls.map(([url])=>new URL(url,window.location.origin).pathname)).toEqual(['/api/settings','/api/settings','/api/sessions','/api/payments','/api/frames']);
   });
 
   it('cannot bypass an empty frame catalog or start the camera, and allows a fresh catalog retry', async () => {
@@ -625,7 +625,8 @@ describe('Complete customer Canon preview flow', () => {
       expect(reviewPhoto(1).getAttribute('src')).toBe(media[0]);
       await act(async () => progressBox(3).dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})));
       expect(reviewPhoto(3).getAttribute('src')).toBe(media[2]);
-      await act(async () => { const retake = retakeButton(3); retake.click(); retake.click(); });
+      await act(async () => progressBox(1).dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})));
+      await act(async () => { const retake = retakeButton(1); retake.click(); retake.click(); });
       expect(readMacDslrPreview).toHaveBeenCalledTimes(4);
       expect(button('Selanjutnya')).toBeUndefined();
       expect(audio.starts).toHaveBeenCalledTimes(3);
@@ -634,22 +635,24 @@ describe('Complete customer Canon preview flow', () => {
       focusMacPreview.mockResolvedValueOnce(replacement);
       await receive(rawJPEG([255,216,121,255,217]));
       expect(focusMacPreview).toHaveBeenCalledTimes(4);
-      expect(progressPhoto(3).getAttribute('href')).toBe(media[2]);
-      await markDisplayed('Frame untuk cek fokus'); await allowReader();
+      expect(progressPhoto(1).getAttribute('href')).toBe(media[0]);
+      await markDisplayed('Frame untuk cek fokus',[640,960]); await allowReader();
       expect(audio.starts).toHaveBeenCalledTimes(4);
-      media[2] = await fileAsDataURL(replacement);
-      expect(reviewPhoto(3).getAttribute('src')).toBe(media[2]);
+      media[0] = await fileAsDataURL(replacement);
+      expect(reviewPhoto(1).getAttribute('src')).toBe(media[0]);
       expect([1,2,3].map(ix => progressPhoto(ix).getAttribute('href'))).toEqual(media);
       expect(editor).not.toHaveBeenCalled();
       expect(readMacDslrPreview).toHaveBeenCalledTimes(4);
       await act(async () => { const go = button('Selanjutnya'); go.click(); go.click(); });
       expect(editor).toHaveBeenCalledOnce();
       expect(editor.mock.lastCall[0].photos.map(photo => photo.src)).toEqual(media);
+      expect(editor.mock.lastCall[0].photos[0]).toMatchObject({mediaWidth:640,mediaHeight:960});
+      expect(editor.mock.lastCall[0].cameraGifLayout).toEqual({width:960,height:640});
       expect(editor.mock.lastCall[0].frame.id).toBe('custom_mirror');
       expect(audio.starts).toHaveBeenCalledTimes(4);
       expect(audio.closeCall).toHaveBeenCalledOnce();
       expect(captureDslrPhoto).not.toHaveBeenCalled();
-      expect(calls.map(call => call.path)).toEqual(['/api/settings','/api/sessions','/api/payments','/api/frames']);
+      expect(calls.map(call => call.path)).toEqual(['/api/settings','/api/settings','/api/sessions','/api/payments','/api/frames']);
       expect(previewSignal.aborted).toBe(true);
     } finally { vi.useRealTimers(); }
   });

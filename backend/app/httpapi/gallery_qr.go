@@ -60,7 +60,20 @@ func (s *Server) finalizeQRResult(w http.ResponseWriter, r *http.Request, id str
 	}
 	batch := "qr-" + body.QRDeliveryID
 	if session.Status == "finalized" && qrSessionBatch(session) == batch {
-		s.writeQRResult(w, session)
+		// Only return the exact original result on retry. Never replace an old link
+		// after a key/address change or backfill an unverifiable pre-upgrade receipt.
+		issued, receipt, err := s.store.ReadIssuedGalleryQR(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "Original gallery could not be confirmed.")
+			return
+		}
+		url := s.lanGalleryURL(issued)
+		if issued.ID != id || issued.Status != "finalized" || qrSessionBatch(issued) != batch || !time.Now().Before(issued.ExpiresAt) ||
+			url == "" || receipt == "" || galleryURLFingerprint(url) != receipt {
+			writeError(w, http.StatusConflict, "Original QR cannot be confirmed.")
+			return
+		}
+		s.writeQRResult(w, session, url)
 		return
 	}
 	if session.Status != "paid" {
@@ -146,13 +159,18 @@ func (s *Server) finalizeQRResult(w http.ResponseWriter, r *http.Request, id str
 	session.PrintImage = &final
 	session.Status = "finalized"
 	session.UpdatedAt = time.Now()
-	if err := s.store.UpdateSession(session); err != nil {
+	guestURL := s.lanGalleryURL(session)
+	if guestURL == "" {
+		writeError(w, http.StatusServiceUnavailable, "Wi-Fi gallery is not enabled.")
+		return
+	}
+	if err := s.store.FinalizeSessionWithQRReceipt(session, galleryURLFingerprint(guestURL)); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to save gallery result.")
 		return
 	}
 	committed = true
 	s.audit(r, nil, "customer.session.finalize-qr", id, true)
-	s.writeQRResult(w, session)
+	s.writeQRResult(w, session, guestURL)
 }
 
 func qrSessionBatch(session models.Session) string {
@@ -221,10 +239,11 @@ func galleryPayload(session models.Session, publicBase string) models.Gallery {
 	return data
 }
 
-func (s *Server) writeQRResult(w http.ResponseWriter, session models.Session) {
+func (s *Server) writeQRResult(w http.ResponseWriter, session models.Session, guestURL string) {
+	w.Header().Set("Cache-Control", "no-store")
 	data := struct {
 		models.Gallery
 		GuestURL string `json:"guestUrl"`
-	}{Gallery: galleryPayload(session, s.cfg.PublicBaseURL), GuestURL: s.lanGalleryURL(session)}
+	}{Gallery: galleryPayload(session, s.cfg.PublicBaseURL), GuestURL: guestURL}
 	writeJSON(w, http.StatusOK, response{Data: data})
 }

@@ -1,182 +1,262 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { AdminDialog, AdminPageHeader } from './AdminUi.jsx';
+import AdminNotice, { adminNotice, adminErrorText } from './AdminNotice.jsx';
+import { AdminButton as Button, AdminInput } from './ui/admin-form.jsx';
+import { AdminConfirm } from './ui/admin-overlay.jsx';
+import { readAdminBoothBinding, saveAdminBoothBinding } from '../utils/boothProject.js';
 import { backendRequest, getBackendApiUrl } from '../utils/backendApi';
 
-export default function ProjectManager({ adminToken, onEditProject, onStartKiosk }) {
+const projectPath = '/api/admin/projects';
+const projectRecord = p => typeof p?.id === 'string' && Boolean(p.id.trim()) && typeof p.name === 'string' && Boolean(p.name.trim());
+const newProjectId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+
+export default function ProjectManager({ adminToken, onEditProject, owner = false }) {
   const [projects, setProjects] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [notice, setNotice] = useState(null);
   const [isCreating, setIsCreating] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
   const [newProjectName, setNewProjectName] = useState('');
+  const [binding, setBinding] = useState(null);
+  const [bindingStatus, setBindingStatus] = useState('loading');
+  const [bindingNote, setBindingNote] = useState('');
+  const [choice, setChoice] = useState(null);
+  const [savingBinding, setSavingBinding] = useState(false);
+  const bindingRequest = useRef(null);
+  const listRequest = useRef(null);
+  const createOp = useRef(null);
+  const createBusy = useRef(false);
+  const choiceOpener = useRef(null);
+  const activeStatus = useRef(null);
+  const deleteOpener = useRef(null);
+  const deleteBusy = useRef(false);
+  const [projectDelete, setProjectDelete] = useState(null);
+  const [projectDeleting, setProjectDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
-  const fetchProjects = async () => {
-    setIsLoading(true);
+  const readBinding = async () => {
+    if (!owner || !adminToken || bindingRequest.current) return;
+    const request = new AbortController();
+    bindingRequest.current = request;
+    setBindingStatus('loading');
+    setBindingNote('');
+    const timeout = setTimeout(() => request.abort(),6500);
     try {
-      const data = await backendRequest('/api/admin/projects', adminToken);
-      setProjects(data || []);
-    } catch (err) {
-      setError('Gagal memuat proyek');
+      const value = await readAdminBoothBinding(adminToken, request.signal);
+      if (bindingRequest.current === request) { setBinding(value); setBindingStatus('ready'); }
+    } catch (error) {
+      if (bindingRequest.current !== request) return;
+      setBindingStatus(error.status === 404 ? 'unsupported' : 'error');
+      setBindingNote(error.status === 404 ? 'Backend ini belum mendukung aktivasi proyek.' : adminErrorText(error,'Status proyek belum dapat dipastikan. Muat ulang status sebelum mengaktifkan.'));
     } finally {
-      setIsLoading(false);
+      clearTimeout(timeout);
+      if (bindingRequest.current === request) bindingRequest.current = null;
     }
   };
 
   useEffect(() => {
-    if (adminToken) {
-      fetchProjects();
+    void readBinding();
+    return () => {
+      const request = bindingRequest.current;
+      bindingRequest.current = null;
+      request?.abort();
+    };
+  }, [adminToken, owner]);
+
+  const proposeActivation = (event, project) => {
+    if (!owner || bindingStatus !== 'ready' || !binding || bindingRequest.current || choice) return;
+    choiceOpener.current = event.currentTarget;
+    setNotice(null);
+    setChoice({project, previous:binding});
+  };
+
+  const confirmActivation = async () => {
+    if (!owner || !choice || bindingRequest.current) return;
+    const request = new AbortController();
+    bindingRequest.current = request;
+    setSavingBinding(true);
+    setBindingNote('');
+    const timeout = setTimeout(() => request.abort(),6500);
+    try {
+      const next = await saveAdminBoothBinding(adminToken, choice.previous, choice.project, request.signal);
+      if (bindingRequest.current !== request) return;
+      setBinding(next);
+      setBindingStatus('ready');
+      setNotice(adminNotice('success','Proyek aktif untuk sesi baru sudah berubah.'));
+    } catch (err) {
+      if (bindingRequest.current !== request) return;
+      setBindingStatus('error');
+      setBindingNote(adminErrorText(err,'Perubahan belum terkonfirmasi. Muat ulang status sebelum mencoba lagi.'));
+    } finally {
+      clearTimeout(timeout);
+      if (bindingRequest.current === request) {
+        bindingRequest.current = null;
+        setSavingBinding(false);
+        setChoice(null);
+        window.requestAnimationFrame(() => activeStatus.current?.focus());
+      }
     }
+  };
+
+  const activeName = !binding?.configured ? 'Belum ditetapkan di server'
+    : binding.project?.name || 'Setelan umum';
+
+  const fetchProjects = async () => {
+    listRequest.current?.abort();
+    const request = new AbortController();
+    listRequest.current = request;
+    setIsLoading(true);
+    setLoadError('');
+    try {
+      const data = await backendRequest(projectPath, adminToken,{signal:request.signal,cache:'no-store'});
+      if (!Array.isArray(data) || !data.every(projectRecord)) throw new Error();
+      if (!request.signal.aborted) setProjects(data);
+    } catch (err) {
+      if (!request.signal.aborted) setLoadError(adminErrorText(err,'Daftar proyek belum dapat dimuat. Muat ulang untuk memeriksa data terbaru.'));
+    } finally {
+      if (!request.signal.aborted) setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (adminToken) void fetchProjects();
+    return () => listRequest.current?.abort();
   }, [adminToken]);
 
-  const handleCreate = async (e) => {
+  const openCreate = () => {
+    if (!owner) return;
+    createOp.current = null;
+    setNewProjectName('');
+    setCreateError('');
+    setNotice(null);
+    setIsCreating(true);
+  };
+  const handleCreate = async e => {
     e.preventDefault();
-    if (!newProjectName.trim()) return;
-    
+    const name = newProjectName.trim();
+    if (!owner || !name || createBusy.current) return;
+    createBusy.current = true;
+    setCreating(true);
+    setCreateError('');
     try {
-      await backendRequest('/api/admin/projects', adminToken, {
-        method: 'POST',
-        body: JSON.stringify({ name: newProjectName })
-      });
+      // Hold one ID for a draft. A dropped confirmation can be checked without
+      // making a second project or treating a malformed response as success.
+      const op = createOp.current ??= {id:newProjectId(), uncertain:false};
+      let saved;
+      if (op.uncertain) {
+        try {
+          saved = await backendRequest(projectPath+'/'+encodeURIComponent(op.id),adminToken,{cache:'no-store'});
+          if (!projectRecord(saved) || saved.id !== op.id || saved.name !== name) throw new Error();
+        } catch (err) {
+          if (err.status !== 404) throw err;
+          op.uncertain = false;
+        }
+      }
+      if (!saved) {
+        try {
+          saved = await backendRequest(projectPath,adminToken,{method:'POST',body:JSON.stringify({id:op.id,name})});
+          if (!projectRecord(saved) || saved.id !== op.id || saved.name !== name) throw new Error();
+        } catch (err) { op.uncertain = !err.status; throw err; }
+      }
+      createOp.current = null;
       setNewProjectName('');
       setIsCreating(false);
-      fetchProjects();
+      setProjects(rows => [saved,...rows.filter(row=>row.id!==saved.id)]);
+      setNotice(adminNotice('success',`Proyek “${name}” berhasil dibuat.`));
     } catch (err) {
-      alert('Gagal membuat proyek baru: ' + err.message);
-    }
+      setCreateError(adminErrorText(err,'Pembuatan proyek belum terkonfirmasi. Nama tetap tersedia; coba simpan lagi atau periksa daftar proyek.'));
+    } finally { createBusy.current=false; setCreating(false); }
   };
 
-  const handleDelete = async (id) => {
-    if (!window.confirm('Apakah Anda yakin ingin menghapus proyek ini? Semua pengaturan di dalamnya akan hilang.')) {
-      return;
-    }
-    
+  const handleDelete = async () => {
+    if (!owner || !projectDelete || projectDelete.id === binding?.project?.id || deleteBusy.current) return;
+    deleteBusy.current = true;
+    setProjectDeleting(true);
+    setDeleteError('');
     try {
-      await backendRequest(`/api/admin/projects/${id}`, adminToken, {
-        method: 'DELETE'
-      });
-      fetchProjects();
+      const saved = await backendRequest(projectPath+'/'+encodeURIComponent(projectDelete.id), adminToken, {method:'DELETE'});
+      if (saved?.success !== true) throw new Error();
+      setProjects(previous => previous.filter(item => item.id !== projectDelete.id));
+      setNotice(adminNotice('success',`Proyek “${projectDelete.name}” berhasil dihapus.`));
+      setProjectDelete(null);
     } catch (err) {
-      alert('Gagal menghapus proyek: ' + err.message);
-    }
+      setDeleteError(adminErrorText(err,err.status===409 ? 'Proyek ini masih aktif. Aktifkan proyek lain sebelum menghapusnya.' : 'Penghapusan proyek belum terkonfirmasi. Periksa daftar sebelum mencoba lagi.'));
+    } finally { deleteBusy.current = false; setProjectDeleting(false); }
   };
-
-  if (isLoading) {
-    return <div style={{ padding: '2rem', textAlign: 'center' }}>Memuat...</div>;
-  }
 
   return (
-    <div style={{ background: 'white', padding: '2.5rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-      <div style={{ marginBottom: '2rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e9ecef', paddingBottom: '1rem' }}>
+    <section className="admin-ui-panel">
+      <AdminPageHeader title="Proyek" description="Aktivasi tidak mengubah sesi yang sudah dimulai.">
+        {owner && !isCreating && <Button type="button" onClick={openCreate}>Buat Baru</Button>}
+      </AdminPageHeader>
+      <AdminNotice notice={notice} onDismiss={()=>setNotice(null)} />
+      {owner && <section className="admin-ui-project-activation" aria-labelledby="admin-active-project-heading">
         <div>
-          <h2 style={{ margin: 0, color: '#111' }}>Proyek</h2>
-          <p style={{ margin: '0.25rem 0 0 0', color: '#6c757d', fontSize: '0.9rem' }}>
-            Kelola proyek photobooth Anda di sini.
-          </p>
+          <h2 id="admin-active-project-heading">Proyek aktif untuk sesi baru</h2>
+          <p tabIndex={-1} ref={activeStatus} role="status">{bindingStatus === 'ready' ? activeName
+            : bindingStatus === 'loading' ? 'Memuat status…'
+            : binding?.configured ? `Terakhir dikonfirmasi: ${activeName}` : 'Belum dapat dipastikan'}</p>
+          {bindingStatus === 'ready' && !binding.configured && <small>Setelan lama tidak dipindah otomatis.</small>}
         </div>
-        <button
-          onClick={() => setIsCreating(true)}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-            padding: '0.625rem 1rem',
-            background: '#40a3eb',
-            color: 'white',
-            border: 'none',
-            borderRadius: '8px',
-            fontSize: '0.875rem',
-            fontWeight: 500,
-            cursor: 'pointer'
-          }}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-          </svg>
-          Buat Baru
-        </button>
-      </div>
-
-      {error && (
-        <div style={{ padding: '1rem', marginBottom: '1.5rem', backgroundColor: '#fee2e2', color: '#b91c1c', borderRadius: '8px' }}>
-          {error}
+        <div className="admin-ui-actions">
+          <Button type="button" variant="ghost" disabled={bindingStatus === 'loading' || savingBinding} onClick={() => { void readBinding(); }}>
+            Muat ulang status
+          </Button>
+          {bindingStatus === 'ready' && (!binding.configured || binding.project) &&
+            <Button type="button" variant="outline" onClick={event => proposeActivation(event,null)}>Gunakan setelan umum</Button>}
         </div>
-      )}
-
-      {isCreating && (
-        <form onSubmit={handleCreate} style={{ marginBottom: '2rem', padding: '1.5rem', backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px' }}>
-          <h3 style={{ margin: '0 0 1rem 0', fontSize: '1.125rem' }}>Proyek Baru</h3>
-          <div style={{ display: 'flex', gap: '1rem' }}>
-            <input
-              type="text"
-              placeholder="Nama Proyek (contoh: Kiosk Self-Service)"
-              value={newProjectName}
-              onChange={(e) => setNewProjectName(e.target.value)}
-              style={{ flex: 1, padding: '0.5rem 0.75rem', border: '1px solid #d1d5db', borderRadius: '8px' }}
-              required
-            />
-            <button type="submit" style={{ padding: '0.5rem 1rem', backgroundColor: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer' }}>
-              Simpan
-            </button>
-            <button type="button" onClick={() => setIsCreating(false)} style={{ padding: '0.5rem 1rem', backgroundColor: '#f3f4f6', color: '#374151', border: '1px solid #d1d5db', borderRadius: '8px', cursor: 'pointer' }}>
-              Batal
-            </button>
-          </div>
-        </form>
-      )}
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '1.5rem' }}>
-        {projects.map(project => (
-          <div 
-            key={project.id} 
-            onClick={() => onStartKiosk && onStartKiosk(project.id)}
-            style={{ backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '8px', overflow: 'hidden', display: 'flex', flexDirection: 'column', cursor: 'pointer', transition: 'box-shadow 0.2s', ':hover': { boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)' } }}
-          >
-            <div style={{ height: '160px', backgroundColor: '#f3f4f6', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              {project.coverImage ? (
-                <img src={project.coverImage.startsWith('/') ? `${getBackendApiUrl()}${project.coverImage}` : project.coverImage} alt={project.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-              ) : (
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                  <circle cx="8.5" cy="8.5" r="1.5" />
-                  <polyline points="21 15 16 10 5 21" />
-                </svg>
-              )}
-            </div>
-            <div style={{ padding: '1.25rem', flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-              <div>
-                <h3 style={{ margin: '0 0 0.25rem 0', fontSize: '1.125rem', color: '#111827' }}>{project.name}</h3>
-                <p style={{ margin: 0, fontSize: '0.875rem', color: '#6b7280' }}>ID: {project.id}</p>
+      </section>}
+      {bindingNote && <AdminNotice notice={adminNotice(bindingStatus==='unsupported'?'info':'error',bindingNote)} />}
+      {loadError && <AdminNotice notice={adminNotice('error',loadError)} onAction={fetchProjects} actionLabel="Muat ulang proyek" busy={isLoading} />}
+      {owner && isCreating && <form onSubmit={handleCreate} className="admin-ui-project-form">
+        <label>Nama proyek
+          <AdminInput className="admin-ui-input" value={newProjectName} autoFocus required disabled={creating}
+            onChange={event => setNewProjectName(event.target.value)} />
+        </label>
+        {createError && <AdminNotice notice={adminNotice('error', createError)} />}
+        <div className="admin-ui-actions">
+          <Button type="submit" disabled={creating || !newProjectName.trim()}>{creating?'Menyimpan…':'Simpan'}</Button>
+          <Button type="button" variant="outline" disabled={creating} onClick={() => setIsCreating(false)}>Batal</Button>
+        </div>
+      </form>}
+      {isLoading && <p className="admin-ui-empty" role="status">Memuat proyek…</p>}
+      {!isLoading && !loadError && !projects.length && <p className="admin-ui-empty" role="status">Belum ada proyek. {owner && 'Pilih Buat Baru untuk memulai.'}</p>}
+      {!!projects.length && <ul className="admin-ui-list admin-ui-project-list">
+          {projects.map(project => (
+            <li key={project.id}>
+              <div className="admin-ui-project-identity">
+                {project.coverImage && <img src={project.coverImage.startsWith('/') ? `${getBackendApiUrl()}${project.coverImage}` : project.coverImage}
+                  alt="" loading="lazy" />}
+                <h3>{project.name}</h3>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '1rem' }}>
-                <button
-                  onClick={(e) => { e.stopPropagation(); onEditProject(project.id); }}
-                  title="Edit Pengaturan Kiosk"
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '32px', height: '32px', backgroundColor: '#f3f4f6', border: 'none', borderRadius: '8px', color: '#4b5563', cursor: 'pointer' }}
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="3" />
-                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                  </svg>
-                </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); handleDelete(project.id); }}
-                  title="Hapus Proyek"
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '32px', height: '32px', backgroundColor: '#fee2e2', border: 'none', borderRadius: '8px', color: '#dc2626', cursor: 'pointer' }}
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="3 6 5 6 21 6" />
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                  </svg>
-                </button>
+              <div className="admin-ui-actions">
+                <Button type="button" variant="outline" title="Edit Pengaturan Kiosk" onClick={() => onEditProject?.(project.id)}>Edit proyek</Button>
+                {bindingStatus === 'ready' && binding?.project?.id === project.id && <span className="admin-ui-status" data-tone="positive">Aktif</span>}
+                {owner && bindingStatus === 'ready' && binding?.project?.id !== project.id &&
+                  <Button type="button" variant="outline" onClick={event => proposeActivation(event,project)}>Aktifkan untuk sesi baru</Button>}
+                {owner && <Button type="button" variant="ghost" className="admin-ui-danger" disabled={binding?.project?.id === project.id}
+                  onClick={event => { deleteOpener.current = event.currentTarget; setNotice(null); setDeleteError(''); setProjectDelete({id:project.id,name:project.name}); }}
+                  aria-label={`Hapus proyek ${project.name}`}>Hapus</Button>}
               </div>
-            </div>
-          </div>
-        ))}
-        {projects.length === 0 && !isLoading && (
-          <div style={{ gridColumn: '1 / -1', padding: '3rem', textAlign: 'center', color: '#6b7280', backgroundColor: 'white', borderRadius: '8px', border: '1px dashed #d1d5db' }}>
-            Belum ada proyek. Klik "Buat Baru" untuk memulai.
-          </div>
-        )}
-      </div>
-    </div>
+            </li>
+          ))}
+        </ul>}
+      {owner && projectDelete && <AdminConfirm title={'Hapus proyek '+projectDelete.name+'?'}
+        description="Setelan proyek ini akan ikut dihapus." opener={deleteOpener}
+        pending={projectDeleting} error={deleteError} onClose={() => setProjectDelete(null)} onConfirm={handleDelete} />}
+      {choice && <AdminDialog labelId="admin-project-confirm-heading" title="Aktifkan untuk sesi baru?" opener={choiceOpener}
+        onDismiss={() => setChoice(null)} dismissDisabled={savingBinding}>
+        <h2 id="admin-project-confirm-heading">Aktifkan untuk sesi baru?</h2>
+        <p className="admin-ui-project-confirm">Beralih dari <strong>{choice.previous.configured ? choice.previous.project?.name || 'Setelan umum' : 'belum ditetapkan di server'}</strong> ke <strong>{choice.project?.name || 'Setelan umum'}</strong>. Sesi yang sudah dimulai tidak berubah.</p>
+        <div className="admin-ui-actions admin-ui-actions-end">
+          <Button variant="outline" type="button" data-admin-dialog-focus className="admin-ui-button-cancel" disabled={savingBinding} onClick={() => setChoice(null)}>Batal</Button>
+          <Button type="button" disabled={savingBinding} onClick={() => { void confirmActivation(); }}>
+            {savingBinding ? 'Mengaktifkan…' : 'Konfirmasi aktivasi'}
+          </Button>
+        </div>
+      </AdminDialog>}
+    </section>
   );
 }

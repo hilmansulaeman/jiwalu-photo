@@ -80,8 +80,44 @@ export function getRecoverySession() {
 }
 
 export function getRecoveryHistory() {
-  const history = readHistory();
-  const last = getRecoverySession();
+  return mergeRecoverySessions(readHistory(), getRecoverySession());
+}
+
+// Admin must distinguish a valid empty browser store from inaccessible or
+// damaged local data; the customer fallback remains best-effort.
+function readAdminRecoveryStore() {
+  const rawHistory = window.localStorage.getItem(RECOVERY_HISTORY_KEY);
+  const rawLast = window.localStorage.getItem(RECOVERY_KEY);
+  const history = rawHistory == null ? [] : JSON.parse(rawHistory);
+  const last = rawLast == null ? null : JSON.parse(rawLast);
+  if (!Array.isArray(history) || history.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)) ||
+      (last !== null && (typeof last !== 'object' || Array.isArray(last)))) throw new Error('Invalid local recovery.');
+  return { history, last };
+}
+
+export function getAdminRecoveryHistory() {
+  const { history, last } = readAdminRecoveryStore();
+  return mergeRecoverySessions(history, last);
+}
+
+// An Admin handoff checks a backend session ID, never a local gallery ID or a
+// prefix. Only the exact record's local image/timestamps leave this helper.
+export function getAdminLocalDraft(id) {
+  const { history, last } = readAdminRecoveryStore();
+  const draft = last?.backendSessionId === id ? last : history.find(row => row.backendSessionId === id);
+  if (!draft) return null;
+  return {
+    sameRecord: draft.id == null || draft.id === id,
+    createdAt: draft.createdAt, updatedAt: draft.updatedAt,
+    images: [draft.printImage, draft.finalImage],
+  };
+}
+
+export function isRecoveryStorageEvent(event) {
+  return event.key === null || event.key === RECOVERY_KEY || event.key === RECOVERY_HISTORY_KEY;
+}
+
+function mergeRecoverySessions(history, last) {
   const merged = last ? [last, ...history] : history;
   const seen = new Set();
 

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha512"
 	"crypto/subtle"
@@ -35,13 +36,14 @@ import (
 )
 
 type Server struct {
-	cfg             config.Config
-	store           store.Store
-	limiter         *rateLimiter
-	cameraProvider  camera.Provider
-	macGPhoto       bool
-	qrFinalizeLocks [16]sync.Mutex
-	lanGallery      *lanGalleryConfig
+	cfg              config.Config
+	store            store.Store
+	limiter          *rateLimiter
+	cameraProvider   camera.Provider
+	macGPhoto        bool
+	qrFinalizeLocks  [16]sync.Mutex
+	boothProjectLock sync.Mutex
+	lanGallery       *lanGalleryConfig
 }
 
 type response struct {
@@ -98,6 +100,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/events/errors", s.handleErrorEvents)
 	mux.HandleFunc("/api/frames", s.handleFrames)
 	mux.HandleFunc("/api/settings", s.handleSettings)
+	mux.HandleFunc("/api/booth-project-status", s.handlePublicBoothProjectStatus)
 	mux.HandleFunc("/api/projects", s.handlePublicProjects)
 	mux.HandleFunc("/api/dslr/cameras", s.handleDSLRCameras)
 	mux.HandleFunc("/api/dslr/capture", s.handleDSLRCapture)
@@ -125,6 +128,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/admin/cleanup", s.handleAdminCleanup)
 	mux.HandleFunc("/api/admin/frames", s.handleAdminFrames)
 	mux.HandleFunc("/api/admin/frames/upload", s.handleAdminFrameUpload)
+	mux.HandleFunc("/api/admin/frames/order", s.handleAdminFrameOrder)
 	mux.HandleFunc("/api/admin/frames/", s.handleAdminFrameByID)
 	mux.HandleFunc("/api/admin/filters", s.handleAdminFilters)
 	mux.HandleFunc("/api/admin/filters/", s.handleAdminFilterByID)
@@ -133,6 +137,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/admin/vouchers/", s.handleAdminVoucherByID)
 
 	mux.HandleFunc("/api/admin/projects", s.handleAdminProjects)
+	mux.HandleFunc("/api/admin/booth-project", s.handleAdminBoothProject)
 	mux.HandleFunc("/api/admin/projects/", s.handleAdminProjectByID)
 
 	mux.HandleFunc("/api/admin/wallet", s.handleAdminWallet)
@@ -144,6 +149,7 @@ func (s *Server) Routes() http.Handler {
 
 	mux.HandleFunc("/api/admin/payment_keys", s.handleAdminPaymentKeys)
 
+	mux.HandleFunc("/api/admin/frame-gif-artwork", s.handleAdminGifArtwork)
 	mux.HandleFunc("/api/admin/frames_gif", s.handleAdminFramesGif)
 	mux.HandleFunc("/api/admin/frames_gif/upload", s.handleAdminFrameGifUpload)
 	mux.HandleFunc("/api/admin/frames_gif/", s.handleAdminFrameGifByID)
@@ -397,6 +403,8 @@ func (s *Server) handleSessionByID(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, response{Data: sessionResponse(session, "")})
 	case r.Method == http.MethodPatch && action == "":
 		s.patchSession(w, r, sessionID)
+	case r.Method == http.MethodPut && action == "captured-frame":
+		s.recordCapturedFrame(w, r, sessionID)
 	case r.Method == http.MethodPost && action == "finalize":
 		s.finalizeSession(w, r, sessionID)
 	case r.Method == http.MethodPost && action == "send-link":
@@ -445,6 +453,11 @@ func (s *Server) handleAdminSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminSessionByID(w http.ResponseWriter, r *http.Request) {
+	// Nested operations must never fall through to broad detail or session deletion.
+	if rest := strings.TrimPrefix(r.URL.Path, "/api/admin/sessions/"); strings.Contains(strings.TrimSuffix(rest, "/"), "/") {
+		s.handleAdminGalleryQR(w, r, rest)
+		return
+	}
 	adminUser, err := s.requireAdmin(r)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
@@ -834,7 +847,8 @@ func (s *Server) handleAdminMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminPayments(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.requireAdmin(r); err != nil {
+	admin, err := s.requireAdmin(r)
+	if err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
@@ -843,7 +857,7 @@ func (s *Server) handleAdminPayments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, response{Data: paginatePayments(r, filterPayments(s.store.ListPayments(), r))})
+	s.writeAdminPaymentLedger(w, r, admin)
 }
 
 func (s *Server) handleAdminPaymentLogs(w http.ResponseWriter, r *http.Request) {
@@ -858,10 +872,20 @@ func (s *Server) handleAdminPaymentLogs(w http.ResponseWriter, r *http.Request) 
 
 	paymentID := strings.TrimSpace(r.URL.Query().Get("paymentId"))
 	if paymentID != "" {
-		writeJSON(w, http.StatusOK, response{Data: s.store.PaymentLogsByPayment(paymentID)})
+		logs := s.store.PaymentLogsByPayment(paymentID)
+		if r.URL.Query().Get("view") == "ledger" {
+			writeBusinessPaymentEvents(w, logs)
+			return
+		}
+		writeJSON(w, http.StatusOK, response{Data: logs})
 		return
 	}
-	writeJSON(w, http.StatusOK, response{Data: s.store.ListPaymentLogs()})
+	logs := s.store.ListPaymentLogs()
+	if r.URL.Query().Get("view") == "ledger" {
+		writeBusinessPaymentEvents(w, logs)
+		return
+	}
+	writeJSON(w, http.StatusOK, response{Data: logs})
 }
 
 func (s *Server) handleAdminTransactions(w http.ResponseWriter, r *http.Request) {
@@ -1044,6 +1068,7 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
 
 	// Process Voucher if provided
 	var voucherID *string
+	voucherSnapshot := ""
 	var appliedVoucher *models.Voucher
 	var discountAmount int64 = 0
 	originalAmount := body.Amount
@@ -1095,6 +1120,7 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
 
 		finalAmount = originalAmount - discountAmount
 		voucherID = &appliedVoucher.ID
+		voucherSnapshot = appliedVoucher.Code
 	}
 	provider := strings.ToLower(strings.TrimSpace(body.Provider))
 	if provider == "" {
@@ -1119,17 +1145,18 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	payment := models.Payment{
-		ID:             newID(),
-		SessionID:      body.SessionID,
-		Provider:       provider,
-		Amount:         finalAmount,
-		Currency:       currency,
-		Status:         "pending",
-		VoucherID:      voucherID,
-		OriginalAmount: originalAmount,
-		DiscountAmount: discountAmount,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:              newID(),
+		SessionID:       body.SessionID,
+		Provider:        provider,
+		Amount:          finalAmount,
+		Currency:        currency,
+		Status:          "pending",
+		VoucherID:       voucherID,
+		VoucherSnapshot: &voucherSnapshot,
+		OriginalAmount:  originalAmount,
+		DiscountAmount:  discountAmount,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	if finalAmount <= 0 {
 		finalAmount = 0
@@ -1248,13 +1275,27 @@ func (s *Server) handleFrames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	noStoreBooth(w)
+	frames, err := s.publishedPhotoFrames(r.Context())
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Frame catalog could not be read.")
+		return
+	}
+	writeJSON(w, http.StatusOK, response{Data: frames})
+}
+
+func (s *Server) publishedPhotoFrames(ctx context.Context) ([]models.Frame, error) {
+	records, err := s.store.ReadFrameCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
 	frames := []models.Frame{}
-	for _, frame := range s.store.ListFrames() {
+	for _, frame := range records {
 		if frame.Active {
 			frames = append(frames, frame)
 		}
 	}
-	writeJSON(w, http.StatusOK, response{Data: frames})
+	return frames, nil
 }
 
 func (s *Server) handleAdminFrames(w http.ResponseWriter, r *http.Request) {
@@ -1266,7 +1307,13 @@ func (s *Server) handleAdminFrames(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, response{Data: s.store.ListFrames()})
+		noStoreBooth(w)
+		frames, err := s.store.ReadFrameCatalog(r.Context())
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "Frame catalog could not be read.")
+			return
+		}
+		writeJSON(w, http.StatusOK, response{Data: frames})
 	case http.MethodPost:
 		if adminUser.Role != "owner" {
 			writeError(w, http.StatusForbidden, "Owner admin role is required.")
@@ -1279,6 +1326,10 @@ func (s *Server) handleAdminFrames(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminFrameByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPatch {
+		s.handleAdminFrameMetadata(w, r)
+		return
+	}
 	adminUser, err := s.requireOwner(r)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
@@ -2619,6 +2670,11 @@ func (s *Server) saveDecodedImage(sessionID string, fileStem string, decoded ima
 }
 
 func (s *Server) requireAdmin(r *http.Request) (models.AdminUser, error) {
+	return s.authenticatedAdmin(r, true)
+}
+
+// QR redisplay is strictly read-only, including the admin login record.
+func (s *Server) authenticatedAdmin(r *http.Request, recordUse bool) (models.AdminUser, error) {
 	tokenHash, err := adminTokenHashFromRequest(r)
 	if err != nil {
 		return models.AdminUser{}, err
@@ -2633,9 +2689,11 @@ func (s *Server) requireAdmin(r *http.Request) (models.AdminUser, error) {
 	if !ok {
 		return models.AdminUser{}, errors.New("Admin user no longer exists.")
 	}
-	now := time.Now()
-	token.LastUsedAt = &now
-	_ = s.store.UpdateAdminToken(token)
+	if recordUse {
+		now := time.Now()
+		token.LastUsedAt = &now
+		_ = s.store.UpdateAdminToken(token)
+	}
 
 	return user, nil
 }
@@ -2710,12 +2768,6 @@ func paginateSessions(r *http.Request, items []models.Session) models.PaginatedR
 	return models.PaginatedResponse{Items: items[start:end], Total: len(items), Page: page, PageSize: pageSize, TotalPages: totalPages}
 }
 
-func paginatePayments(r *http.Request, items []models.Payment) models.PaginatedResponse {
-	page, pageSize := parsePagination(r)
-	start, end, totalPages := pageBounds(len(items), page, pageSize)
-	return models.PaginatedResponse{Items: items[start:end], Total: len(items), Page: page, PageSize: pageSize, TotalPages: totalPages}
-}
-
 func paginateMessages(r *http.Request, items []models.Message) models.PaginatedResponse {
 	page, pageSize := parsePagination(r)
 	start, end, totalPages := pageBounds(len(items), page, pageSize)
@@ -2737,26 +2789,6 @@ func filterSessions(items []models.Session, r *http.Request) []models.Session {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(item.ID+" "+item.ShortCode+" "+item.Status), query) {
-			continue
-		}
-		filtered = append(filtered, item)
-	}
-	return filtered
-}
-
-func filterPayments(items []models.Payment, r *http.Request) []models.Payment {
-	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
-	provider := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
-	filtered := []models.Payment{}
-	for _, item := range items {
-		if status != "" && strings.ToLower(item.Status) != status {
-			continue
-		}
-		if provider != "" && strings.ToLower(item.Provider) != provider {
-			continue
-		}
-		if query != "" && !strings.Contains(strings.ToLower(item.ID+" "+item.SessionID+" "+item.Provider+" "+item.Status), query) {
 			continue
 		}
 		filtered = append(filtered, item)

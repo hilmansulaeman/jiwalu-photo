@@ -12,7 +12,7 @@ import (
 )
 
 func (s *Server) handleAdminProjects(w http.ResponseWriter, r *http.Request) {
-	_, err := s.requireAdmin(r)
+	actor, err := s.requireAdmin(r)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "Unauthorized")
 		return
@@ -25,6 +25,10 @@ func (s *Server) handleAdminProjects(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost {
+		if actor.Role != "owner" {
+			writeError(w, http.StatusForbidden, "Owner admin role is required.")
+			return
+		}
 		var p models.Project
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 			writeError(w, http.StatusBadRequest, "Invalid request body")
@@ -58,9 +62,14 @@ func (s *Server) handleAdminProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminProjectByID(w http.ResponseWriter, r *http.Request) {
-	_, err := s.requireAdmin(r)
+	actor, err := s.requireAdmin(r)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	if (r.Method == http.MethodPatch || r.Method == http.MethodPut || r.Method == http.MethodDelete) && actor.Role != "owner" {
+		writeError(w, http.StatusForbidden, "Owner admin role is required.")
 		return
 	}
 
@@ -122,6 +131,19 @@ func (s *Server) handleAdminProjectByID(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if r.Method == http.MethodDelete {
+		s.boothProjectLock.Lock()
+		defer s.boothProjectLock.Unlock()
+		if s.cfg.DataDir != "" {
+			current, err := s.readBoothBinding()
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, "Booth project state is unavailable.")
+				return
+			}
+			if current.ProjectID != nil && *current.ProjectID == id {
+				writeError(w, http.StatusConflict, "Choose a different booth project before deleting the active project.")
+				return
+			}
+		}
 		if err := s.store.DeleteProject(id); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				writeError(w, http.StatusNotFound, "Project not found.")

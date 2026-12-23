@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" width="320" height="200">
+  <!-- An original study for offline colour comparison; no session photo or network asset. -->
+  <rect width="320" height="200" fill="#dadacb"/>
+  <path d="M0 0h114l72 132H0z" fill="#b6c6b5"/>
+  <path d="M243 0h40l37 68v65z" fill="#eae5cc"/>
+  <path d="M295 0h25v46z" fill="#eae5cc"/>
+  <path d="M0 132h320v68H0z" fill="#d7a282"/>
+  <path d="M0 164l320-13v5L0 179z" fill="#c78d72"/>
+  <ellipse cx="89" cy="156" rx="53" ry="7" fill="#a17763"/>
+  <ellipse cx="213" cy="163" rx="65" ry="9" fill="#a17763"/>
+  <path d="M79 45h24l-2 25c0 10 20 16 23 35 3 17-3 36-9 47-13 4-35 4-48 0-8-12-14-32-9-50 4-15 22-22 23-32z" fill="#275b68"/>
+  <path d="M81 48h7v23c-2 13-18 19-20 34-2 14 1 29 5 39l-6-6c-5-11-7-24-4-34 4-14 18-22 20-34z" fill="#6f9395"/>
+  <ellipse cx="91" cy="46" rx="14" ry="4" fill="#1d424c"/>
+  <path d="M92 46q2-21 20-35m-13 18q0-13-7-21m10 16q12-1 22-8" fill="none" stroke="#466844" stroke-width="2.6"/>
+  <path d="M104 20q-1-11 12-14 0 10-12 14zm-7 2q-12-3-13-16 12 2 13 16zm13-1q6-11 21-9-4 9-21 9z" fill="#658350"/>
+  <circle cx="177" cy="115" r="25" fill="#cc683c"/>
+  <circle cx="228" cy="111" r="29" fill="#e8953f"/>
+  <path d="M215 93q9-10 22-3" fill="none" stroke="#efb564" stroke-linecap="round" stroke-width="3"/>
+  <path d="M226 85q4-13 16-13-3 11-16 13z" fill="#586a3e"/>
+  <circle cx="203" cy="124" r="22" fill="#e3ae59"/>
+  <path d="M140 120h129q-2 32-42 40h-43q-36-8-44-40z" fill="#3e567d"/>
+  <path d="M144 128h121l-3 5H147zM154 141h98l-6 5h-86z" fill="#eee6d2"/>
+  <path d="M183 157h47v6h-47z" fill="#364969"/>
+</svg>

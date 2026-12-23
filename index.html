@@ -8,9 +8,21 @@
       content="Potobox is a modern browser photobooth for camera capture, filters, frames, AR overlays, and PNG downloads."
     />
     <title>Potobox</title>
+    <style>
+      #root:empty[data-admin-prepaint] { min-height: 100svh; background: #fff; }
+      #root:empty[data-admin-prepaint="dark"] { background: #101821; }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      // Paint only the empty Admin mount, before the application initializes.
+      if (/^\/admin(?:\/|$)/.test(location.pathname)) {
+        let theme = 'light';
+        try { if (localStorage.getItem('jiwalu_admin_theme') === 'dark') theme = 'dark'; } catch {}
+        document.getElementById('root').dataset.adminPrepaint = theme;
+      }
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

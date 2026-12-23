@@ -94,6 +94,17 @@ func (s *PostgresStore) InsertSession(session models.Session) error {
 }
 
 func (s *PostgresStore) UpdateSession(session models.Session) error {
+	return s.updateSession(session, nil)
+}
+
+func (s *PostgresStore) FinalizeSessionWithQRReceipt(session models.Session, receipt string) error {
+	if !validGalleryReceipt(receipt) || session.Status != "finalized" {
+		return os.ErrInvalid
+	}
+	return s.updateSession(session, &receipt)
+}
+
+func (s *PostgresStore) updateSession(session models.Session, receipt *string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -104,12 +115,13 @@ func (s *PostgresStore) UpdateSession(session models.Session) error {
 		SET email=$2, phone=$3, layout_id=$4, paper_size=$5, frame_id=$6, status=$7,
 		    final_image_key=$8, final_image_url=$9, print_image_key=$10, print_image_url=$11,
 		    animated_image_key=$12, animated_image_url=$13,
-		    download_url=$14, customer_token_hash=$15, updated_at=$16, expires_at=$17
-		WHERE id=$1
+		    download_url=$14, customer_token_hash=$15, updated_at=$16, expires_at=$17,
+		    gallery_qr_receipt_sha256=COALESCE($18::text,gallery_qr_receipt_sha256)
+		WHERE id=$1 AND ($18::text IS NULL OR (gallery_qr_receipt_sha256 IS NULL AND status='paid' AND expires_at > now()))
 	`, session.ID, session.Email, session.Phone, session.LayoutID, session.PaperSize, session.FrameID,
 		session.Status, imageKey(session.FinalImage), imageURL(session.FinalImage), imageKey(session.PrintImage), imageURL(session.PrintImage),
 		imageKey(session.AnimatedImage), imageURL(session.AnimatedImage), session.DownloadURL,
-		session.CustomerTokenHash, session.UpdatedAt, session.ExpiresAt)
+		session.CustomerTokenHash, session.UpdatedAt, session.ExpiresAt, receipt)
 	if err := requireAffected(result, err); err != nil {
 		return err
 	}
@@ -209,12 +221,12 @@ func (s *PostgresStore) InsertPayment(payment models.Payment) error {
 	_, err := s.db.Exec(`
 		INSERT INTO payments (
 			id, session_id, provider, amount, currency, status,
-			provider_reference, snap_token, checkout_url, qr_string, qr_image_data, voucher_id, original_amount, discount_amount, created_at, updated_at
+			provider_reference, snap_token, checkout_url, qr_string, qr_image_data, voucher_id, original_amount, discount_amount, created_at, updated_at, voucher_snapshot_code
 		)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 	`, payment.ID, payment.SessionID, payment.Provider, payment.Amount, payment.Currency, payment.Status,
 		payment.ProviderRef, payment.SnapToken, payment.CheckoutURL, payment.QRString, payment.QRImageData,
-		payment.VoucherID, payment.OriginalAmount, payment.DiscountAmount, payment.CreatedAt, payment.UpdatedAt)
+		payment.VoucherID, payment.OriginalAmount, payment.DiscountAmount, payment.CreatedAt, payment.UpdatedAt, payment.VoucherSnapshot)
 	return err
 }
 
@@ -276,29 +288,9 @@ func (s *PostgresStore) PaymentLogsByPayment(paymentID string) []models.PaymentL
 }
 
 func (s *PostgresStore) ListFrames() []models.Frame {
-	rows, err := s.db.Query(`
-		SELECT id, name, category, layout_count, image_url, COALESCE(slot_json::text, ''),
-		       COALESCE(template_type, 'strip'), COALESCE(paper_size, 'strip-2x6'),
-		       COALESCE(orientation, 'portrait'), COALESCE(print_mode, 'auto'),
-		       COALESCE(print_copies, 2), active, created_at, updated_at
-		FROM frames
-		ORDER BY created_at DESC
-	`)
+	frames, err := s.ReadFrameCatalog(context.Background())
 	if err != nil {
 		return []models.Frame{}
-	}
-	defer rows.Close()
-
-	frames := []models.Frame{}
-	for rows.Next() {
-		var frame models.Frame
-		if err := rows.Scan(
-			&frame.ID, &frame.Name, &frame.Category, &frame.LayoutCount, &frame.ImageURL, &frame.SlotJSON,
-			&frame.TemplateType, &frame.PaperSize, &frame.Orientation, &frame.PrintMode, &frame.PrintCopies,
-			&frame.Active, &frame.CreatedAt, &frame.UpdatedAt,
-		); err == nil {
-			frames = append(frames, frame)
-		}
 	}
 	return frames
 }
@@ -906,7 +898,6 @@ func (s *PostgresStore) UpsertFilter(filter models.Filter) error {
 	`, filter.ID, filter.Name, filter.Category, filter.CSS, filter.Active, filter.CreatedAt, filter.UpdatedAt)
 	return err
 }
-
 
 func (p *PostgresStore) GetDeviceSettings() map[string]any {
 	settings := make(map[string]any)

@@ -37,7 +37,7 @@ export function getFramePhotoApiUrl() {
   return getBackendApiUrl();
 }
 
-export async function backendRequest(path, token, { apiBase, ...options } = {}) {
+export async function backendRequest(path, token, { apiBase, expectedStatus, ...options } = {}) {
   const headers = {
     ...(options.body ? { 'Content-Type': 'application/json' } : {}),
     ...(options.sessionToken ? { 'x-session-token': options.sessionToken } : {}),
@@ -59,6 +59,9 @@ export async function backendRequest(path, token, { apiBase, ...options } = {}) 
       window.dispatchEvent(new CustomEvent('backend:unauthorized', { detail: { path } }));
     }
     throw error;
+  }
+  if (expectedStatus !== undefined && response.status !== expectedStatus) {
+    throw new Error('The server did not return the expected confirmation status.');
   }
   return payload?.data ?? payload;
 }

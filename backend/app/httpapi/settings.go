@@ -11,6 +11,10 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.URL.Query().Get("boothContext") == "1" {
+		s.handleBoothContext(w, r)
+		return
+	}
 	projectId := r.URL.Query().Get("projectId")
 	if projectId != "" {
 		p, found := s.store.GetProject(projectId)
@@ -40,6 +44,20 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	projectId := r.URL.Query().Get("projectId")
 	if projectId != "" {
+		// A legacy Device Setup browser cannot overwrite a project chosen by an Owner.
+		if s.cfg.DataDir != "" {
+			s.boothProjectLock.Lock()
+			defer s.boothProjectLock.Unlock()
+			state, err := s.readBoothBinding()
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, "Booth project state is unavailable.")
+				return
+			}
+			if state.Revision > 0 && !s.requireOwnerAccess(w, r) {
+				return
+			}
+		}
+
 		p, found := s.store.GetProject(projectId)
 		if !found {
 			writeError(w, http.StatusNotFound, "Project not found.")

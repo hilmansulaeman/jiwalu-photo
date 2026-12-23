@@ -86,7 +86,7 @@ export async function uploadFramePhoto(file, fileName, apiBase, adminToken) {
     method: 'POST', headers: { Authorization: `Bearer ${adminToken}` }, body: formData,
   });
   const result = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(result?.error?.message || 'File frame belum terunggah. Coba lagi.');
+  if (!response.ok) throw Object.assign(new Error('File frame belum terunggah. Coba lagi.'), { status: response.status });
   const saved = result?.data?.url || result?.url || result?.imageUrl;
   if (!saved) throw new Error('Alamat file frame belum tersedia.');
   return saved;

@@ -1,0 +1,38 @@
+/* Two small directories of the installed booth; they share one table pattern. */
+.jiwalu-admin-shell .jw-kiosk-index { display:grid; min-width:0; gap:1.2rem; }
+.jiwalu-admin-shell .jw-kiosk-header { display:flex; align-items:center; justify-content:space-between; gap:1rem; min-width:0; }
+.jiwalu-admin-shell .jw-kiosk-header h1 { margin:0; font-size:clamp(1.45rem,2vw,1.95rem); font-weight:650; line-height:1.15; letter-spacing:-.035em; color:var(--admin-ink); }
+.jiwalu-admin-shell .jw-kiosk-search { width:min(17rem,100%); position:relative; }
+.jiwalu-admin-shell .jw-kiosk-search>svg { position:absolute; z-index:1; left:.75rem; top:50%; transform:translateY(-50%); pointer-events:none; color:var(--admin-muted); }
+.jiwalu-admin-shell .jw-kiosk-search input { width:100%; height:2.75rem; padding-inline-start:2.25rem; }
+.jiwalu-admin-shell .jw-kiosk-list-surface { min-width:0; border:1px solid var(--admin-outline); border-radius:.65rem; background:var(--admin-surface); }
+.jiwalu-admin-shell .jw-kiosk-index-table { width:100%; border-collapse:separate; border-spacing:0; table-layout:auto; }
+.jiwalu-admin-shell .jw-kiosk-index-table thead th { height:auto; padding:.8rem .65rem; white-space:normal; background:var(--admin-sidebar); font-size:.78rem; color:var(--admin-muted); border-bottom:1px solid var(--admin-outline); }
+.jiwalu-admin-shell .jw-kiosk-index-table thead th:first-child { border-start-start-radius:.65rem; }
+.jiwalu-admin-shell .jw-kiosk-index-table thead th:last-child { border-start-end-radius:.65rem; }
+.jiwalu-admin-shell .jw-kiosk-index-table :is(td,th):first-child { padding-inline-start:1rem; }
+.jiwalu-admin-shell .jw-kiosk-index-table :is(td,th):last-child { padding-inline-end:1rem; }
+.jiwalu-admin-shell .jw-kiosk-index-table .jw-kiosk-value { padding-block:1rem; vertical-align:middle; white-space:normal; overflow-wrap:anywhere; color:var(--admin-ink); }
+.jiwalu-admin-shell .jw-kiosk-index-table .jw-kiosk-identity { font-weight:600; text-align:start; background:transparent; max-width:18rem; }
+.jiwalu-admin-shell .jw-kiosk-index-table .jw-kiosk-number { width:3.1rem; font-size:.82rem; color:var(--admin-muted); font-variant-numeric:tabular-nums; }
+.jiwalu-admin-shell .jw-kiosk-mobile-label { display:none; }
+.jiwalu-admin-shell .jw-kiosk-action { min-height:44px; min-width:44px; }
+.jiwalu-admin-shell .jw-kiosk-action[data-variant="link"] { text-decoration:underline; text-underline-offset:.22em; padding-inline:0; justify-content:flex-start; }
+.jiwalu-admin-shell .jw-kiosk-index-table .jw-kiosk-empty { text-align:center; padding:2rem 1rem; white-space:normal; color:var(--admin-muted); }
+.jiwalu-admin-shell .jw-kiosk-empty button { min-height:44px; }
+.jiwalu-admin-shell .jw-kiosk-footer { display:flex; justify-content:space-between; align-items:baseline; gap:1.2rem; padding:1rem; border-top:1px solid var(--admin-outline); font-size:.78rem; line-height:1.5; color:var(--admin-muted); }
+.jiwalu-admin-shell .jw-kiosk-footer p { max-width:65ch; margin:0; }
+.jiwalu-admin-shell .jw-kiosk-footer [role="status"] { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.jiwalu-admin-shell .jw-kiosk-footer [role="status"]:only-child { margin-inline-start:auto; }
+@media(max-width:800px) {
+  .jiwalu-admin-shell .jw-kiosk-header { flex-wrap:wrap; }
+  .jiwalu-admin-shell .jw-kiosk-index-table { display:block; }
+  .jiwalu-admin-shell .jw-kiosk-index-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .jiwalu-admin-shell .jw-kiosk-index-table tbody { display:block; }
+  .jiwalu-admin-shell .jw-kiosk-index-table tbody tr { display:grid; padding:.55rem 1rem .45rem; }
+  .jiwalu-admin-shell .jw-kiosk-index-table .jw-kiosk-value { display:grid; grid-template-columns:minmax(6.6rem, .8fr) minmax(0, 1.2fr); align-items:center; gap:.7rem; width:auto; max-width:none; min-height:2.5rem; padding:.25rem 0; text-align:start; }
+  .jiwalu-admin-shell .jw-kiosk-mobile-label { display:inline; font-size:.78rem; font-weight:500; color:var(--admin-muted); }
+  .jiwalu-admin-shell .jw-kiosk-cell-content { min-width:0; overflow-wrap:anywhere; }
+  .jiwalu-admin-shell .jw-kiosk-footer { flex-wrap:wrap; gap:.5rem; }
+}
+@media(max-width:480px) { .jiwalu-admin-shell .jw-kiosk-search { width:100%; } }

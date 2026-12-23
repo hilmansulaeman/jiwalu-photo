@@ -70,22 +70,23 @@ type AdminSessionDetail struct {
 }
 
 type Payment struct {
-	ID             string    `json:"id"`
-	SessionID      string    `json:"sessionId"`
-	Provider       string    `json:"provider"`
-	Amount         int64     `json:"amount"`
-	Currency       string    `json:"currency"`
-	Status         string    `json:"status"`
-	ProviderRef    *string   `json:"providerRef,omitempty"`
-	SnapToken      *string   `json:"snapToken,omitempty"`
-	CheckoutURL    *string   `json:"checkoutUrl,omitempty"`
-	QRString       *string   `json:"qrString,omitempty"`
-	QRImageData    *string   `json:"qrImageData,omitempty"`
-	VoucherID      *string   `json:"voucherId,omitempty"`
-	OriginalAmount int64     `json:"originalAmount"`
-	DiscountAmount int64     `json:"discountAmount"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	ID              string    `json:"id"`
+	SessionID       string    `json:"sessionId"`
+	Provider        string    `json:"provider"`
+	Amount          int64     `json:"amount"`
+	Currency        string    `json:"currency"`
+	Status          string    `json:"status"`
+	ProviderRef     *string   `json:"providerRef,omitempty"`
+	SnapToken       *string   `json:"snapToken,omitempty"`
+	CheckoutURL     *string   `json:"checkoutUrl,omitempty"`
+	QRString        *string   `json:"qrString,omitempty"`
+	QRImageData     *string   `json:"qrImageData,omitempty"`
+	VoucherSnapshot *string   `json:"-"` // nil legacy unknown; empty known unused; never serialized in payment responses
+	VoucherID       *string   `json:"voucherId,omitempty"`
+	OriginalAmount  int64     `json:"originalAmount"`
+	DiscountAmount  int64     `json:"discountAmount"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 type PaymentLog struct {

@@ -1,3 +1,5 @@
+import { checkFrameName } from './adminFrameName.js';
+
 export const SMART_FRAME_PRESETS = Object.freeze([
   { id: 'single', label: '111|111', poses: [1, 1, 1, 1, 1, 1], hint: '1 pose · sama semua' },
   { id: 'alternate', label: '121|212', poses: [1, 2, 1, 2, 1, 2], hint: '2 pose · bergantian' },
@@ -64,12 +66,14 @@ export function readSmartFrameSlots(slotJson) {
   } catch { return []; }
 }
 
-export function makeSmartFramePayload(assetUrl, layout) {
+export function makeSmartFramePayload(assetUrl, layout, draftName) {
+  const { name, error } = checkFrameName(draftName);
+  if (error) throw new Error(error);
   if (typeof assetUrl !== 'string' || !assetUrl.trim()) throw new Error('File frame belum tersedia.');
   const slots = layout.slots;
   const count = layout.photoCount || slots.length;
   return {
-    name: 'Bingkai Upload', imageUrl: assetUrl,
+    name, imageUrl: assetUrl,
     templateType: 'print_sheet', layoutCount: count, paperSize: '4r',
     orientation: layout.width > layout.height ? 'landscape' : 'portrait', printCopies: 2, active: true,
     slotJson: JSON.stringify({

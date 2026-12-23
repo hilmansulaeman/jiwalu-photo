@@ -1,12 +1,19 @@
 import { useState, useEffect, useRef } from 'react';
+import { AdminDialog, AdminPageHeader, AdminStatus } from './AdminUi.jsx';
+import AdminNotice, { adminNotice, adminErrorText } from './AdminNotice.jsx';
 import PaymentView from './PaymentView';
 import WalletTab from './WalletTab';
 import FrameManager from './FrameManager';
-import FrameGifManager from './FrameGifManager';
+import { GIF_LIST_PATH, isRetiredGifCollectionPath } from '../utils/adminGifRoutes.js';
+import AdminKioskDirectory from './AdminKioskDirectory.jsx';
+import AdminBoothFilters from './AdminBoothFilters.jsx';
+import { AdminTab, AdminTabPanel, AdminTabs, AdminTabsList } from './ui/admin-tabs.jsx';
+import { AdminPaymentDetails, AdminPaymentsTable, PaymentStatusBadge } from './AdminPayments.jsx';
+import { adminPaymentExportColumns, adminPaymentStatuses, formatPaymentAmount, formatPaymentWib, paymentEventLabel, paymentStatus } from '../utils/adminPaymentPresentation.js';
+import { manualVoucherPayload, voucherSaveMatches } from '../utils/adminManualVoucher.js';
 import PaymentKeyTab from './PaymentKeyTab';
 import { supabase } from '../utils/supabaseClient';
-import { getKioskSettings, getPublicGalleryBaseUrl, saveKioskSettings, normalizeCameraProfiles, defaultSettings as defaultKioskSettings, setActiveProjectId } from '../utils/kioskConfig.js';
-import { clearTransactions } from '../utils/transactionLogger.js';
+import { getPublicGalleryBaseUrl, saveAdminKioskSettings, normalizeCameraProfiles, defaultSettings as defaultKioskSettings } from '../utils/kioskConfig.js';
 import { getFrameSettings, saveFrameSettings } from '../utils/frameConfig.js';
 import { fetchCustomFrames, setCustomFrameDisabled, validateFrameConfig } from '../utils/customFrameConfig.js';
 import { FRAMES } from '../utils/photoConfig.js';
@@ -14,17 +21,37 @@ import { BACKEND_API_URL, backendRequest, formatCurrency, formatDateTime, getBac
 import { getCameraStreamForProfile, stopStream, listVideoDevices } from '../utils/camera.js';
 import { captureDslrPhoto, listDslrCameras, MAC_DSLR_SELECTOR } from '../utils/dslr.js';
 import useMacDslrPreview from '../utils/useMacDslrPreview.js';
-import { clearRecoveryHistory, getRecoveryHistory, getRecoverySession, removeRecoverySession, saveRecoverySession } from '../utils/sessionRecovery.js';
+import { clearRecoveryHistory, getAdminRecoveryHistory, removeRecoverySession, saveRecoverySession } from '../utils/sessionRecovery.js';
 import AdminOverview from './AdminOverview.jsx';
+import AdminPaymentReport from './AdminPaymentReport.jsx';
+import {defaultReportScope,fetchCompleteReportRows} from '../utils/adminReportScope.js';
+import {useAdminReportRows} from '../utils/useAdminReportRows.js';
+import AdminOperations from './AdminOperations.jsx';
+import AdminPagination from './AdminPagination.jsx';
+import { AdminNumberHead, AdminNumberCell, AdminNumberStamp } from './AdminRecordNumber.jsx';
+import { localPageOf, readAdminListPage } from '../utils/adminPagination.js';
+import { AdminButton as Button, adminButtonVariants as buttonVariants, AdminInput, AdminNativeSelect, AdminTextarea, AdminDateField } from './ui/admin-form.jsx';
+import { AdminConfirm, AdminDialog as RegistryAdminDialog } from './ui/admin-overlay.jsx';
+import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from './ui/admin-dashboard-table.jsx';
+import { dateAtJakartaBoundary, getJakartaDate } from '../utils/adminDates.js';
 import ProfileTab from './ProfileTab';
 import ProjectManager from './ProjectManager.jsx';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faTableCellsLarge, faDesktop, faImage, faChartColumn, faReceipt, faSquare, faVideo, faTicket, faCreditCard, faUser, faCalendar, faFilter, faBorderAll, faSquarePollVertical, faFolderOpen } from '@fortawesome/free-solid-svg-icons';
-import logoJiwalu from '../assets/logo-jiwalu.svg';
+import AdminShell from './AdminShell.jsx';
+import { AdminTheme, AdminThemeToggle } from './AdminTheme.jsx';
+import AdminLinkedSession from './AdminLinkedSession.jsx';
+import AdminSessionSupport from './AdminSessionSupport.jsx';
+import AdminIssuedGalleryQR from './AdminIssuedGalleryQR.jsx';
+import { sessionSupportModel, supportAvailability, isSessionSupportSearch, localDraftFromLocation, localDraftHref, sessionSupportHref } from '../utils/adminSessionSupport.js';
+import { linkedSessionFromPath, sessionDetailHref } from '../utils/adminLinkedSession.js';
 import logoLogin from '../assets/logo_login.svg';
 const ADMIN_TOKEN_KEY = 'urbanmenphoto_admin_token';
 const ADMIN_USER_KEY = 'urbanmenphoto_admin_user';
 const ADMIN_EXPIRES_KEY = 'urbanmenphoto_admin_expires_at';
+const ADMIN_PAYMENT_MODE = String(import.meta.env.VITE_PAYMENT_MODE || import.meta.env.VITE_MIDTRANS_ENVIRONMENT || 'sandbox').toLowerCase();
+const ADMIN_PAYMENT_LABEL = ADMIN_PAYMENT_MODE === 'dummy' ? 'Mode demo · pembayaran simulasi' :
+  ADMIN_PAYMENT_MODE === 'sandbox' ? 'Mode sandbox · pembayaran uji' : 'Nominal dan pencairan produksi belum diverifikasi di Admin.';
 
 // --- SVG Icons Helper Components ---
 const OverviewIcon = () => <FontAwesomeIcon icon={faSquarePollVertical} className="text-[18px]" />;
@@ -41,21 +68,21 @@ const FilterIcon = () => <FontAwesomeIcon icon={faFilter} className="text-[18px]
 const ProjectIcon = () => <FontAwesomeIcon icon={faFolderOpen} className="text-[18px]" />;
 
 const MENU_ITEMS = [
+  { id: 'operations', label: 'Operasional', icon: <KioskIcon /> },
   { id: 'overview', label: 'Overview', icon: <OverviewIcon /> },
   { id: 'projects', label: 'Proyek', icon: <ProjectIcon /> },
-  { id: 'kiosk', label: 'Kiosk', icon: <KioskIcon /> },
-  { id: 'booth_health', label: 'Booth Health', icon: <StatisticIcon /> },
+  { id: 'kiosks', label: 'Daftar Kiosk', icon: <KioskIcon /> },
+  { id: 'kiosk', label: 'Setelan booth', icon: <KioskIcon /> },
   { id: 'filters', label: 'Filters', icon: <FilterIcon /> },
   { id: 'recovery', label: 'Recovery', icon: <TransactionIcon /> },
   { id: 'storage', label: 'Storage', icon: <GalleryIcon /> },
   { id: 'gallery', label: 'Gallery', icon: <GalleryIcon /> },
   { id: 'reports', label: 'Reports', icon: <StatisticIcon /> },
   { id: 'statistic', label: 'Statistic', icon: <StatisticIcon /> },
-  { id: 'transaction', label: 'Transaction', icon: <TransactionIcon /> },
   { id: 'payments', label: 'Payments', icon: <PaymentKeyIcon /> },
   { id: 'messages', label: 'Messages', icon: <GalleryIcon /> },
   { id: 'frame_photo', label: 'Frame Photo', icon: <FramePhotoIcon /> },
-  { id: 'frame_gif', label: 'Frame Gif', icon: <FrameGifIcon /> },
+  { id: 'frame_gif', label: 'Frame GIF', icon: <FrameGifIcon /> },
   { id: 'voucher', label: 'Voucher', icon: <VoucherIcon /> },
   { id: 'profile', label: 'Profile', icon: <ProfileIcon /> },
   { id: 'wallet', label: 'Dompet', icon: <PaymentKeyIcon /> },
@@ -64,15 +91,41 @@ const MENU_ITEMS = [
   { id: 'payment_key', label: 'Payment Key', icon: <PaymentKeyIcon /> },
 ];
 
-const STAFF_ALLOWED_MENUS = new Set(['profile', 'booth_health', 'filters', 'recovery', 'gallery', 'reports', 'statistic', 'transaction', 'payments', 'messages', 'frame_photo']);
+const STAFF_ALLOWED_MENUS = new Set(['operations', 'profile', 'filters', 'recovery', 'gallery', 'reports', 'statistic', 'payments', 'messages', 'frame_photo']);
 
 const getAdminTabFromPath = () => {
   const section = window.location.pathname.replace(/^\/admin\/?/, '').split('/')[0];
+  if (!section) return 'landing';
+  if (isRetiredGifCollectionPath(window.location.pathname)) return 'frame_gif';
   if (section === 'kiosk-settings') return 'kiosk';
-  return MENU_ITEMS.some(item => item.id === section) ? section : 'overview';
+  if (section === 'statistic') return 'overview';
+  if (section === 'transaction') return 'payments';
+  if (legacyDevicePath()) return 'operations';
+  return MENU_ITEMS.some(item => item.id === section) ? section : 'operations';
 };
 
-const getAdminPath = (tab) => (tab === 'overview' ? '/admin' : `/admin/${tab}`);
+const getAdminPath = (tab, owner) => {
+  return tab === (owner ? 'overview' : 'operations') ? '/admin' : `/admin/${tab}`;
+};
+
+const legacyDevicePath = () => /^\/admin\/(?:booth_health|devices)\/?$/.test(window.location.pathname);
+const getOperationsPanel = () => {
+  if(legacyDevicePath()) return 'perangkat';
+  const tabs = new URLSearchParams(window.location.search).getAll('tab');
+  return /^\/admin\/operations\/?$/.test(window.location.pathname) && tabs.length===1 && tabs[0]==='perangkat' ? 'perangkat' : 'ringkasan';
+};
+const operationsPanelUrl = panel => '/admin/operations'+(panel==='perangkat'?'?tab=perangkat':'');
+const legacyPaymentPath = () => /^\/admin\/transaction\/?$/.test(window.location.pathname);
+const getPaymentPanel = () => legacyPaymentPath() ||
+  (getAdminTabFromPath() === 'payments' && new URLSearchParams(window.location.search).get('tab') === 'riwayat')
+  ? 'riwayat' : 'transaksi';
+const paymentPanelUrl = (panel) => {
+  const url = new URL(window.location.href);
+  url.pathname = '/admin/payments';
+  if (panel === 'riwayat') url.searchParams.set('tab','riwayat');
+  else url.searchParams.delete('tab');
+  return url.pathname + url.search + url.hash;
+};
 
 const spreadsheetEscape = (value) => {
   if (value == null) return '';
@@ -114,8 +167,8 @@ const toSpreadsheetFilename = (filename = 'urbanmenphoto_report.xls') => (
   String(filename).replace(/\.(csv|xlsx?)$/i, '') + '.xls'
 );
 
-const downloadSpreadsheet = (filename, rows = [], columns = []) => {
-  const html = buildSpreadsheetHTML(rows, columns);
+const downloadSpreadsheet = (filename, rows = [], columns = []) => downloadReportHTML(filename,buildSpreadsheetHTML(rows,columns));
+const downloadReportHTML = (filename, html) => {
   const blob = new Blob([html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -144,8 +197,8 @@ const fetchAllAdminRows = async (endpoint, adminToken, extraParams = {}) => {
     const data = await backendRequest(`${endpoint}${separator}${params.toString()}`, adminToken);
     if (Array.isArray(data)) return data;
 
-    const items = Array.isArray(data?.items) ? data.items : [];
-    rows.push(...items);
+    if (!Array.isArray(data?.items)) throw new Error('Daftar admin tidak valid.');
+    rows.push(...data.items);
     totalPages = Number(data?.totalPages || 1);
     page += 1;
   } while (page <= totalPages);
@@ -166,7 +219,7 @@ const SESSION_EXPORT_COLUMNS = [
   { key: 'finalImage.url', label: 'Final Image' },
   { key: 'printImage.url', label: 'Print Image' },
   { key: 'animatedImage.url', label: 'Animated Image' },
-  { key: 'images', label: 'Original Count', value: row => Array.isArray(row.images) ? row.images.length : 0 },
+  { key: 'images', label: 'Jumlah aset tersimpan', value: row => new Set(Array.isArray(row.images) ? row.images.filter(Boolean) : []).size },
   { key: 'createdAt', label: 'Created At', value: row => formatDateTime(row.createdAt) },
   { key: 'updatedAt', label: 'Updated At', value: row => formatDateTime(row.updatedAt) },
   { key: 'expiresAt', label: 'Expires At', value: row => formatDateTime(row.expiresAt) },
@@ -231,150 +284,43 @@ const AUDIT_EXPORT_COLUMNS = [
   { key: 'createdAt', label: 'Created At', value: row => formatDateTime(row.createdAt) },
 ];
 
+const successNotice = message => adminNotice('success', message);
+const errorNotice = message => adminNotice('error', message);
+const infoNotice = message => adminNotice('info', message);
+
 function StatusBadge({ status, before }) {
   const normalized = String(status || 'unknown').toLowerCase();
   const isSuccess = ['paid', 'success', 'sent', 'completed', 'finalized', 'active', 'saved', 'local'].includes(normalized);
   const isPending = ['pending', 'created', 'processing', 'queued', 'waiting', 'saving'].includes(normalized);
   const isFailed = ['failed', 'expired', 'cancelled', 'canceled', 'error', 'inactive'].includes(normalized);
-  const style = isSuccess
-    ? { background: '#d1fae5', color: '#047857', border: '1px solid #a7f3d0' }
-    : isPending
-      ? { background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a' }
-      : isFailed
-        ? { background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca' }
-        : { background: '#f3f4f6', color: '#374151', border: '1px solid #e5e7eb' };
-
   return (
-    <span style={{
-      display: 'inline-flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      padding: '0.25rem 0.65rem',
-      borderRadius: '8px',
-      fontSize: '0.78rem',
-      fontWeight: '800',
-      lineHeight: 1.2,
-      textTransform: 'capitalize',
-      whiteSpace: 'nowrap',
-      ...style,
-    }}>
+    <span className="admin-ui-status" data-tone={isSuccess ? 'positive' : isPending ? 'attention' : isFailed ? 'negative' : 'neutral'}>
       {normalized === 'paid' ? 'Success Paid' : `${before ? `${before} → ` : ''}${normalized}`}
     </span>
   );
 }
 
-const getPaginationItems = (currentPage, totalPages) => {
-  const total = Math.max(1, Number(totalPages || 1));
-  const current = Math.min(Math.max(1, Number(currentPage || 1)), total);
-  if (total <= 5) return Array.from({ length: total }, (_, index) => index + 1);
-  if (current <= 3) return [1, 2, 3, 'ellipsis', total];
-  if (current >= total - 2) return [1, 'ellipsis', total - 2, total - 1, total];
-  return [1, 'ellipsis-left', current, 'ellipsis-right', total];
-};
-
-function AdminPagination({ page, totalPages, pageSize, total, onPageChange, onPageSizeChange }) {
-  const safeTotal = Math.max(0, Number(total || 0));
-  const safePageSize = Math.max(1, Number(pageSize || 10));
-  const safeTotalPages = Math.max(1, Number(totalPages || Math.ceil(safeTotal / safePageSize) || 1));
-  const safePage = Math.min(Math.max(1, Number(page || 1)), safeTotalPages);
-  const start = safeTotal ? ((safePage - 1) * safePageSize) + 1 : 0;
-  const end = Math.min(safeTotal, safePage * safePageSize);
-  const canPrev = safePage > 1;
-  const canNext = safePage < safeTotalPages;
-
-  const navButtonStyle = (disabled = false) => ({
-    border: 'none',
-    background: 'transparent',
-    color: disabled ? '#cbd5e1' : '#64748b',
-    cursor: disabled ? 'not-allowed' : 'pointer',
-    fontWeight: 900,
-    fontSize: '0.82rem',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '0.25rem',
-    padding: '0.35rem 0.25rem',
-  });
-
-  return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center', gap: '1rem', padding: '0.9rem 0', color: '#64748b', fontSize: '0.82rem', fontWeight: 900 }}>
-      <div>
-        Menampilkan {start}-{end} dari {safeTotal}
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', justifyContent: 'center' }}>
-        <button
-          type="button"
-          onClick={() => canPrev && onPageChange(safePage - 1)}
-          disabled={!canPrev}
-          style={navButtonStyle(!canPrev)}
-        >
-          <span style={{ fontSize: '1.05rem', lineHeight: 1 }}>&lt;</span> Prev
-        </button>
-        {getPaginationItems(safePage, safeTotalPages).map((item, index) => {
-          const isEllipsis = String(item).startsWith('ellipsis');
-          const isActive = item === safePage;
-          if (isEllipsis) {
-            return (
-              <span key={`${item}-${index}`} style={{ width: '24px', height: '24px', borderRadius: '8px', background: '#f1f5f9', color: '#94a3b8', display: 'inline-grid', placeItems: 'center', fontWeight: 900 }}>
-                ...
-              </span>
-            );
-          }
-          return (
-            <button
-              key={item}
-              type="button"
-              onClick={() => onPageChange(item)}
-              style={{
-                width: '24px',
-                height: '24px',
-                borderRadius: '8px',
-                border: 'none',
-                background: isActive ? '#40a3eb' : '#f1f5f9',
-                color: isActive ? 'white' : '#64748b',
-                cursor: 'pointer',
-                fontWeight: 900,
-                fontSize: '0.78rem',
-                display: 'inline-grid',
-                placeItems: 'center',
-              }}
-            >
-              {item}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => canNext && onPageChange(safePage + 1)}
-          disabled={!canNext}
-          style={navButtonStyle(!canNext)}
-        >
-          Next <span style={{ fontSize: '1.05rem', lineHeight: 1 }}>&gt;</span>
-        </button>
-      </div>
-      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <select
-          value={safePageSize}
-          onChange={(event) => onPageSizeChange(Number(event.target.value))}
-          style={{ padding: '0.45rem 0.7rem', minWidth: '62px', borderRadius: '8px', border: '1px solid #e2e8f0', background: 'white', color: '#64748b', fontWeight: 900, outline: 'none' }}
-        >
-          {[10, 25, 50, 100].map(size => <option key={size} value={size}>{size}</option>)}
-        </select>
-      </div>
-    </div>
-  );
-}
-
-function KioskSettingsTab({ projectId, adminToken, onBack }) {
+function KioskSettingsTab({ projectId, adminToken, onBack, backLabel = 'Kembali ke Proyek' }) {
   const [settings, setSettings] = useState(null);
   const [savedMessage, setSavedMessage] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [settingsInfo, setSettingsInfo] = useState(null);
+  const coverPending = useRef(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [reloadSettings, setReloadSettings] = useState(0);
+  const savePending = useRef(false);
+  const loadedScope = useRef(null);
+  const mounted = useRef(false);
   const [dslrCameras, setDslrCameras] = useState([]);
   const [webcams, setWebcams] = useState([]);
   const [cameraMessage, setCameraMessage] = useState('');
   const [refreshingCameraId, setRefreshingCameraId] = useState('');
-  const [lastRefreshedCameraId, setLastRefreshedCameraId] = useState('');
+  const [deviceListMessage, setDeviceListMessage] = useState(null);
+  const [inventory, setInventory] = useState({});
+  const inventoryJob = useRef(null);
   const [isTestingCamera, setIsTestingCamera] = useState(false);
   const [previewCameraId, setPreviewCameraId] = useState('');
-  const [isTestPrintActive, setIsTestPrintActive] = useState(false);
   const [projectName, setProjectName] = useState('');
   const [projectCover, setProjectCover] = useState('');
   const [isUploadingCover, setIsUploadingCover] = useState(false);
@@ -394,66 +340,95 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
     stopStream(previewStreamRef.current);
   }, []);
 
-  useEffect(() => {
-    const handleAfterPrint = () => setIsTestPrintActive(false);
-    window.addEventListener('afterprint', handleAfterPrint);
-    return () => window.removeEventListener('afterprint', handleAfterPrint);
+  useEffect(() => () => {
+    const current = inventoryJob.current;
+    inventoryJob.current = null;
+    current?.abort();
   }, []);
 
   useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const apiBase = getBackendApiUrl();
+    loadedScope.current = null;
+    setSettings(null);
+    setLoadError('');
+    setSavedMessage('');
+    setSaveError('');
+    setSettingsInfo(null);
     const fetchSettings = async () => {
       try {
-        const url = projectId ? `/api/admin/projects/${projectId}` : `/api/settings`;
-        const res = await backendRequest(url, adminToken);
-        const fetchedSettings = projectId ? (res.settings || {}) : (res || {});
-
-        // Merge with defaults and ensure exactly 2 camera profiles exist
-        const mergedSettings = { ...defaultKioskSettings, ...fetchedSettings };
-        mergedSettings.cameraProfiles = normalizeCameraProfiles(mergedSettings);
-
-        setSettings(mergedSettings);
+        const url = projectId ? '/api/admin/projects/' + encodeURIComponent(projectId) : '/api/settings';
+        const res = await backendRequest(url, projectId ? adminToken : null, { apiBase, signal, cache: 'no-store', redirect: 'error' });
+        if (signal.aborted) return;
+        if (!res || typeof res !== 'object' || Array.isArray(res) || (projectId && res.id !== projectId)) throw new Error('invalid settings');
+        const fetchedSettings = projectId ? (res.settings || {}) : res;
+        const merged = { ...defaultKioskSettings, ...fetchedSettings };
+        loadedScope.current = { projectId, apiBase, projectName: projectId ? res.name || '' : '' };
+        setSettings({ ...merged, cameraProfiles: normalizeCameraProfiles(merged) });
         if (projectId) {
           setProjectName(res.name || '');
           setProjectCover(res.coverImage || res.cover || '');
         }
-      } catch (err) {
-        console.error("Failed to fetch settings", err);
+      } catch {
+        if (!signal.aborted) setLoadError('Pengaturan tidak bisa dimuat. Coba lagi.');
       }
     };
-    fetchSettings();
-  }, [projectId, adminToken]);
+    void fetchSettings();
+    return () => controller.abort();
+  }, [projectId, adminToken, reloadSettings]);
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
+    setSavedMessage('');
+    setSaveError('');
     setSettings(prev => ({ ...prev, [name]: type === 'checkbox' ? checked : value }));
   };
 
-  const loadCameraDevices = async (profile, cameraNumber) => {
-    if (profile) {
-      setRefreshingCameraId(profile.id);
-      setLastRefreshedCameraId(profile.id);
+  const loadCameraDevices = async (profile) => {
+    if (inventoryJob.current) return;
+    const controller = new AbortController();
+    inventoryJob.current = controller;
+    const mode = profile.captureMode === 'webcam' ? 'webcam' : 'dslr';
+    setRefreshingCameraId(profile.id);
+    setDeviceListMessage(null);
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const devices = await Promise.race([
+        mode === 'webcam' ? listVideoDevices() : listDslrCameras(),
+        new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('timeout')), {once:true})),
+      ]);
+      if (inventoryJob.current !== controller) return;
+      if (!Array.isArray(devices)) throw new Error('invalid device list');
+      if (mode === 'webcam') setWebcams(devices);
+      else setDslrCameras(devices);
+      setInventory(prev => ({...prev, [mode]:'read'}));
+      setDeviceListMessage({ id:profile.id, mode, text:devices.length
+        ? devices.length + ' perangkat terlihat dalam daftar. Hasil foto belum diuji.'
+        : 'Daftar berhasil dibaca, tetapi tidak ada perangkat yang terdeteksi.' });
+    } catch {
+      if (inventoryJob.current !== controller) return;
+      if (mode === 'webcam') setWebcams([]);
+      else setDslrCameras([]);
+      setInventory(prev => ({...prev, [mode]:'unavailable'}));
+      setDeviceListMessage({ id:profile.id, mode, failed:true, text:'Daftar perangkat tidak dapat dibaca. Cek sambungan atau izin, lalu coba lagi.' });
+    } finally {
+      clearTimeout(timer);
+      if (inventoryJob.current === controller) {
+        inventoryJob.current = null;
+        setRefreshingCameraId('');
+      }
     }
-    setCameraMessage('');
-    const [dslrs, webcams] = await Promise.allSettled([listDslrCameras(), listVideoDevices()]);
-    const detectedDslrs = dslrs.status === 'fulfilled' && Array.isArray(dslrs.value) ? dslrs.value : [];
-    const detectedWebcams = webcams.status === 'fulfilled' ? webcams.value : [];
-    setDslrCameras(detectedDslrs);
-    setWebcams(detectedWebcams);
-    const dslrMessage = dslrs.status === 'fulfilled'
-      ? `${detectedDslrs.length} Canon DSLR terdeteksi.`
-      : dslrs.reason?.status === 503 ? dslrs.reason.message : 'Backend kamera USB belum dapat dihubungi.';
-    const webcamMessage = webcams.status === 'fulfilled'
-      ? `${detectedWebcams.length} webcam terdeteksi.`
-      : 'Daftar webcam tidak tersedia. Cek izin kamera di browser.';
-    setCameraMessage(`${profile ? `Kamera ${cameraNumber}: ` : ''}${dslrMessage} ${webcamMessage}`);
-    if (profile) setRefreshingCameraId('');
   };
 
-  useEffect(() => {
-    loadCameraDevices();
-  }, []);
-
   const updateCameraProfile = (profileId, changes) => {
+    setSavedMessage('');
+    setSaveError('');
     const sourceChanged = ['captureMode', 'deviceId', 'tetherPort'].some(field => field in changes);
     if (profileId === previewCameraId && (sourceChanged || changes.enabled === false)) {
       handleStopPreview();
@@ -465,17 +440,18 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
   };
 
   const getCameraProfileStatus = (profile) => {
-    if (!profile.enabled) return { text: 'Nonaktif', color: '#6b7280', background: '#f3f4f6' };
-    if ((profile.captureMode || 'dslr') === 'webcam') {
-      if (!profile.deviceId && !profile.deviceLabel) return { text: 'Default kamera browser', color: '#92400e', background: '#fef3c7' };
-      return webcams.some(camera => camera.deviceId === profile.deviceId)
-        ? { text: 'Webcam terdeteksi', color: '#166534', background: '#dcfce7' }
-        : { text: 'Webcam belum terdeteksi. Coba preview atau pilih ulang.', color: '#991b1b', background: '#fee2e2' };
-    }
-    if (!profile.tetherPort) return { text: 'Pilih Canon DSLR', color: '#92400e', background: '#fef3c7' };
-    return dslrCameras.some(camera => camera.port === profile.tetherPort)
-      ? { text: 'Canon DSLR terdeteksi', color: '#166534', background: '#dcfce7' }
-      : { text: 'Canon DSLR tidak terdeteksi', color: '#991b1b', background: '#fee2e2' };
+    if (!profile.enabled) return { text: 'Nonaktif', color: 'var(--admin-control-muted,#6b7280)', background: 'var(--admin-control-secondary,#f3f4f6)' };
+    const mode = profile.captureMode === 'webcam' ? 'webcam' : 'dslr';
+    const id = mode === 'webcam' ? profile.deviceId : profile.tetherPort;
+    const caution = { color:'var(--admin-warning-text,#713f12)', background:'var(--admin-warning-bg,#fef3c7)' };
+    if (mode === 'webcam' && profile.useBrowserDefault) return { ...caution, text:'Kamera default dipilih. Sumber gambar belum diuji.' };
+    if (!id && !(mode === 'webcam' && profile.deviceLabel)) return { ...caution, text:mode === 'webcam' ? 'Pilih Webcam' : 'Pilih Canon DSLR' };
+    if (inventory[mode] === 'unavailable') return { ...caution, text:'Daftar belum bisa diperiksa.' };
+    if (inventory[mode] !== 'read') return { ...caution, text:'Pilihan tersimpan. Daftar perangkat belum diperiksa.' };
+    const found = mode === 'webcam' ? webcams.some(device => device.deviceId === id) : dslrCameras.some(device => device.port === id);
+    return found
+      ? { text:mode === 'webcam' ? 'Webcam terdeteksi di daftar' : 'Canon DSLR terdeteksi di daftar', color:'var(--admin-success-text,#166534)', background:'var(--admin-success-bg,#dcfce7)' }
+      : { text:'Pilihan belum terdeteksi di daftar.', color:'var(--admin-error-text,#991b1b)', background:'var(--admin-error-bg,#fee2e2)' };
   };
 
   const handleTestCamera = async (cameraId) => {
@@ -507,7 +483,7 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
           previewVideoRef.current.srcObject = stream;
           await previewVideoRef.current.play();
         }
-        if (attempt === previewAttemptRef.current) setCameraMessage('Preview Webcam aktif.');
+        if (attempt === previewAttemptRef.current) setCameraMessage(infoNotice('Preview Webcam aktif.'));
         return;
       }
 
@@ -515,12 +491,13 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
       const result = await captureDslrPhoto(cameraProfile.tetherPort, { adminToken });
       if (attempt !== previewAttemptRef.current) return;
       setPreviewImage(result.url);
-      setCameraMessage(`Foto test ${cameraProfile.name || 'DSLR'} berhasil diambil.`);
+      setCameraMessage(successNotice(`Foto uji ${cameraProfile.name || 'DSLR'} berhasil diambil.`));
     } catch (err) {
       if (attempt === previewAttemptRef.current) {
         stopStream(previewStreamRef.current);
         previewStreamRef.current = null;
-        setCameraMessage(err.message || 'Kamera tidak bisa ditest.');
+        setCameraMessage(errorNotice(isDslr && !cameraProfile?.tetherPort
+          ? 'Pilih Canon DSLR terlebih dahulu.' : 'Uji kamera belum berhasil. Periksa sambungan, izin, dan pilihan kamera.'));
       }
     } finally {
       if (isDslr) dslrTestPending.current = false;
@@ -553,26 +530,7 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
       previewVideoRef.current.srcObject = null;
     }
     setPreviewImage('');
-    setCameraMessage('Preview kamera dihentikan.');
-  };
-
-  const handleTestPrint = () => {
-    setIsTestPrintActive(true);
-    window.setTimeout(() => {
-      try {
-        window.print();
-      } catch (err) {
-        reportMonitoringError({
-          category: 'print',
-          message: err.message || 'Gagal test print dari admin.',
-          source: 'admin',
-          metadata: {
-            trigger: 'admin_test_print',
-            printerName: settings.printerName || '',
-          },
-        });
-      }
-    }, 100);
+    setCameraMessage(infoNotice('Preview kamera dihentikan.'));
   };
 
   const handleUseCurrentFrontendUrl = () => {
@@ -582,33 +540,32 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
       publicFrontendUrl: currentUrl,
       publicGalleryBaseUrl: currentUrl,
     }));
-    setSavedMessage('URL frontend saat ini dipakai untuk QR/gallery. Jangan lupa simpan.');
-    setTimeout(() => setSavedMessage(''), 3000);
+    setSettingsInfo(infoNotice('Alamat frontend diisi, tetapi belum disimpan. Ini tidak mengubah QR Wi-Fi.'));
   };
 
   const handleUseDefaultBackendUrl = () => {
     setSettings(prev => ({ ...prev, backendApiUrl: BACKEND_API_URL }));
-    setSavedMessage('Backend API dikembalikan ke default. Jangan lupa simpan.');
-    setTimeout(() => setSavedMessage(''), 3000);
+    setSettingsInfo(infoNotice('Alamat default diisi, tetapi belum disimpan.'));
   };
 
   const handleCopyText = async (text) => {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      setSavedMessage('URL berhasil disalin.');
-      setTimeout(() => setSavedMessage(''), 2500);
+      setSettingsInfo(infoNotice('Alamat berhasil disalin.'));
     } catch {
-      setSavedMessage('Browser tidak mengizinkan copy otomatis.');
-      setTimeout(() => setSavedMessage(''), 2500);
+      setSettingsInfo(errorNotice('Browser tidak mengizinkan penyalinan otomatis.'));
     }
   };
 
   const handleUploadCover = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    const scope = loadedScope.current;
+    if (!file || coverPending.current || !scope) return;
 
+    coverPending.current = true;
     setIsUploadingCover(true);
+    setSettingsInfo(null);
     try {
       const formData = new FormData();
       formData.append('file', file, file.name);
@@ -621,129 +578,156 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
       if (!res.ok) throw new Error('Gagal upload cover');
       const resData = await res.json();
       const assetUrl = resData.data?.url || resData.url || resData.imageUrl;
-      if (assetUrl) {
-        setProjectCover(assetUrl);
+      if (typeof assetUrl === 'string' && assetUrl.trim()) {
+        if (mounted.current && loadedScope.current === scope) {
+          setProjectCover(assetUrl);
+          setSettingsInfo(infoNotice('Sampul sudah terunggah. Simpan pengaturan untuk menerapkannya pada proyek.'));
+        }
       } else {
         throw new Error('URL gambar tidak ditemukan dari response server');
       }
-    } catch (err) {
-      alert(err.message);
+    } catch {
+      if (mounted.current && loadedScope.current === scope) setSettingsInfo(errorNotice('Sampul belum terunggah. Pilih ulang file untuk mencoba lagi.'));
     } finally {
-      setIsUploadingCover(false);
+      coverPending.current = false;
+      if (mounted.current) setIsUploadingCover(false);
+      e.target.value = '';
     }
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
+    const scope = loadedScope.current;
+    if (savePending.current || coverPending.current || !settings || !scope || scope.projectId !== projectId || !adminToken) return;
+    savePending.current = true;
+    setSavingSettings(true);
+    setSavedMessage('');
+    setSaveError('');
+    setSettingsInfo(null);
     try {
-      saveKioskSettings(settings);
-      if (projectId) {
-        await backendRequest(`/api/admin/projects/${projectId}`, adminToken, {
-          method: 'PATCH',
-          body: JSON.stringify({ settings, name: projectName, coverImage: projectCover })
-        });
-      } else {
-        await fetch(`${BACKEND_API_URL}/api/settings`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(settings)
-        });
+      const result = await saveAdminKioskSettings({
+        settings, projectId, projectName, projectCover, adminToken, apiBase: scope.apiBase,
+      });
+      if (!mounted.current || loadedScope.current !== scope) return;
+      setSettings(result.settings);
+      if (result.project) {
+        scope.projectName = result.project.name || '';
+        setProjectName(result.project.name || '');
+        setProjectCover(result.project.coverImage || result.project.cover || '');
       }
-      setSavedMessage('Pengaturan berhasil disimpan!');
-      setTimeout(() => setSavedMessage(''), 3000);
-    } catch (err) {
-      alert("Gagal menyimpan: " + err.message);
+      if (result.cacheError) {
+        setSaveError('Server sudah menyimpan, tetapi browser tidak bisa memperbarui salinan lokal. Sinkronkan lagi sebelum membuka booth.');
+      } else {
+        setSavedMessage('Pengaturan berhasil disimpan.');
+      }
+    } catch (error) {
+      if (mounted.current && loadedScope.current === scope) {
+        setSaveError(error?.status
+          ? 'Server menolak penyimpanan (' + error.status + '). Isian masih ada. Periksa pengaturan lalu coba lagi.'
+          : 'Penyimpanan belum bisa dikonfirmasi. Isian masih ada; periksa koneksi dan muat ulang pengaturan jika perlu.');
+      }
+    } finally {
+      savePending.current = false;
+      if (mounted.current) setSavingSettings(false);
     }
   };
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(err => {
-        alert(`Error attempting to enable full-screen mode: ${err.message}`);
+      document.documentElement.requestFullscreen().catch(() => {
+        setSettingsInfo(errorNotice('Browser tidak dapat membuka mode layar penuh.'));
       });
     } else {
-      document.exitFullscreen();
+      document.exitFullscreen().catch(() => setSettingsInfo(errorNotice('Mode layar penuh belum bisa ditutup.')));
     }
   };
 
-  if (!settings) return <div style={{ padding: '2rem' }}>Memuat pengaturan...</div>;
+  if (loadError) return <div style={{ padding: '2rem' }}>
+    <AdminNotice notice={errorNotice(loadError)} onAction={() => setReloadSettings(value => value + 1)} />
+  </div>;
+  if (!settings) return <div role="status" style={{ padding: '2rem' }}>Memuat pengaturan...</div>;
 
+  const scopeName = loadedScope.current?.projectName || projectId || '';
+  const scopeLabel = projectId ? (/^proyek\b/i.test(scopeName) ? scopeName : `Proyek ${scopeName}`) : 'Setelan umum booth';
   return (
-    <div style={{ background: 'white', padding: '2.5rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', borderBottom: '1px solid #e9ecef', paddingBottom: '1rem' }}>
-        <div>
-          <h2 style={{ margin: 0, color: '#111' }}>{projectId ? `Project Settings (${projectId})` : 'Global Kiosk Settings'}</h2>
-          <p style={{ margin: 0, color: '#6c757d', marginTop: '0.2rem', fontSize: '0.9rem' }}>Konfigurasi mesin fisik photobooth ini.</p>
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          {onBack && (
-            <button type="button" onClick={onBack} style={{ padding: '0.6rem 1.2rem', background: '#f3f4f6', color: '#374151', border: '1px solid #d1d5db', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
-              Kembali
-            </button>
-          )}
-          <button onClick={() => { window.location.href = '/'; }} style={{ padding: '0.6rem 1.2rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
-            Buka Photobooth
-          </button>
-        </div>
-      </div>
-
-      <form onSubmit={handleSave} style={{ width: '100%' }}>
-        {isTestPrintActive && (
-          <div className="print-area">
-            <div style={{
-              width: '4in',
-              height: '6in',
-              boxSizing: 'border-box',
-              border: '10px solid #40a3eb',
-              borderRadius: '8px',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.25in',
-              fontFamily: 'Arial, sans-serif',
-              color: '#111827',
-              background: '#fff7ed',
-            }}>
-              <div style={{ width: '0.65in', height: '0.65in', borderRadius: '8px', background: '#40a3eb', color: 'white', display: 'grid', placeItems: 'center', fontWeight: 900, fontSize: '0.22in' }}>up</div>
-              <div style={{ fontSize: '0.26in', fontWeight: 900 }}>Urbanmenphoto</div>
-              <div style={{ width: '2.7in', height: '2.7in', border: '3px dashed #fdba74', borderRadius: '8px', display: 'grid', placeItems: 'center', textAlign: 'center', color: '#9a3412', fontWeight: 900, fontSize: '0.18in' }}>
-                TEST PRINT
-              </div>
-              <div style={{ fontSize: '0.13in', color: '#64748b', textAlign: 'center', lineHeight: 1.4 }}>
-                {settings.kioskName}<br />
-                {new Date().toLocaleString('id-ID')}
-              </div>
-            </div>
+    <div className="admin-ui-kiosk">
+      <AdminPageHeader title="Setelan booth" description={scopeLabel}>
+        {onBack && <Button type="button" variant="ghost" className="min-h-11" onClick={onBack}>{backLabel}</Button>}
+        <a href="/" target="_blank" rel="noopener noreferrer" className={buttonVariants({variant:'outline',className:'min-h-11'})}>Buka booth</a>
+      </AdminPageHeader>
+      <form onSubmit={handleSave} className="w-full min-w-0" onInvalidCapture={event => {
+        const advanced = event.target.closest('details');
+        if (advanced) advanced.open = true;
+      }}>
+        <fieldset disabled={savingSettings} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        <section aria-labelledby="kiosk-timers-title" className="admin-settings-section">
+          <div className="admin-settings-section-label"><h3 id="kiosk-timers-title">Timer sesi</h3></div>
+          <div className="admin-settings-timers">
+          <div style={{ flex: '1 1 200px' }}>
+            <label htmlFor="kiosk-idleTimeout" style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)' }}>Idle Timeout (Detik)</label>
+            <AdminInput
+              type="number"
+              id="kiosk-idleTimeout" name="idleTimeout"
+              value={settings.idleTimeout ?? 60}
+              onChange={handleChange}
+              min="10" max="300"
+              style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
+            />
+            <p style={{ fontSize: '0.8rem', color: 'var(--admin-control-muted,#868e96)', marginTop: '0.3rem' }}>Kembali ke layar awal saat diam.</p>
           </div>
-        )}
-
-        <div style={{ marginBottom: '1.5rem', padding: '1.25rem', borderRadius: '8px', border: '1px solid #e5e7eb', background: '#fff' }}>
-          <div style={{ marginBottom: '1rem' }}>
-            <h3 style={{ margin: 0, color: '#111827' }}>Booth Profile</h3>
-            <p style={{ margin: '0.25rem 0 0', color: '#6b7280', fontSize: '0.85rem' }}>Identitas booth untuk log, gallery, dan operasional event.</p>
+          <div style={{ flex: '1 1 200px' }}>
+            <label htmlFor="kiosk-cameraTimer" style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)' }}>Countdown Kamera (Detik)</label>
+            <AdminInput
+              type="number"
+              id="kiosk-cameraTimer" name="cameraTimer"
+              value={settings.cameraTimer ?? 3}
+              onChange={handleChange}
+              min="1" max="15"
+              style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
+            />
+            <p style={{ fontSize: '0.8rem', color: 'var(--admin-control-muted,#868e96)', marginTop: '0.3rem' }}>Sebelum mengambil foto.</p>
           </div>
+          <div style={{ flex: '1 1 200px' }}>
+            <label htmlFor="kiosk-sessionTimer" style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)' }}>Durasi Sesi (Menit)</label>
+            <AdminInput
+              type="number"
+              id="kiosk-sessionTimer" name="sessionTimer"
+              value={settings.sessionTimer ?? 5}
+              onChange={handleChange}
+              min="1" max="60"
+              step="0.5"
+              style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
+            />
+            <p style={{ fontSize: '0.8rem', color: 'var(--admin-control-muted,#868e96)', marginTop: '0.3rem' }}>Batas waktu pelanggan.</p>
+          </div>
+        </div>
+        </section>
 
+        <section className="admin-settings-section" aria-labelledby="kiosk-identity-title">
+          <div className="admin-settings-section-label">
+            <h3 id="kiosk-identity-title">Identitas booth</h3>
+          </div>
+          <div className="admin-settings-fields">
           {projectId && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1rem' }}>
+            <div className="mb-4 grid gap-4 sm:grid-cols-2">
               <div>
-                <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Nama Proyek / Event</label>
-                <input
+                <label htmlFor="kiosk-project-name" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Nama Proyek / Event</label>
+                <AdminInput
                   type="text"
-                  value={projectName}
+                  id="kiosk-project-name" value={projectName}
                   onChange={(e) => setProjectName(e.target.value)}
-                  style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '0.95rem' }}
+                  style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '0.95rem' }}
                 />
               </div>
               <div>
-                <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Cover Image</label>
+                <label htmlFor="kiosk-project-cover" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Cover Image</label>
                 <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                   {projectCover && (
-                    <img src={projectCover.startsWith('/') ? `${getBackendApiUrl()}${projectCover}` : projectCover} alt="Cover Preview" style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #ced4da' }} />
+                    <img src={projectCover.startsWith('/') ? `${getBackendApiUrl()}${projectCover}` : projectCover} alt="Cover Preview" style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: '6px', border: '1px solid var(--admin-control-stroke,#ced4da)' }} />
                   )}
                   <div style={{ flex: 1, position: 'relative' }}>
-                    <input
-                      type="file"
+                    <AdminInput
+                      id="kiosk-project-cover" type="file"
                       accept="image/*"
                       onChange={handleUploadCover}
                       disabled={isUploadingCover}
@@ -756,7 +740,7 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
                         zIndex: 10,
                       }}
                     />
-                    <div style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px dashed #ced4da', fontSize: '0.95rem', background: '#f8fafc', color: '#64748b', textAlign: 'center' }}>
+                    <div style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px dashed var(--admin-control-stroke,#ced4da)', fontSize: '0.95rem', background: 'var(--admin-control-secondary,#f8fafc)', color: 'var(--admin-control-muted,#64748b)', textAlign: 'center' }}>
                       {isUploadingCover ? 'Mengunggah...' : (projectCover ? 'Ganti Cover Image' : 'Pilih/Upload Image')}
                     </div>
                   </div>
@@ -765,249 +749,157 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
             </div>
           )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+          <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Booth ID</label>
-              <input
+              <label htmlFor="kiosk-boothId" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Booth ID</label>
+              <AdminInput
                 type="text"
-                name="boothId"
+                id="kiosk-boothId" name="boothId"
                 value={settings.boothId || ''}
                 readOnly
-                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '0.95rem', background: '#f8fafc', color: '#64748b' }}
+                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '0.95rem', background: 'var(--admin-control-secondary,#f8fafc)', color: 'var(--admin-control-muted,#64748b)' }}
               />
-              <p style={{ fontSize: '0.78rem', color: '#868e96', marginTop: '0.35rem' }}>ID unik browser/mesin ini untuk membedakan booth.</p>
+              <p style={{ fontSize: '0.78rem', color: 'var(--admin-control-muted,#868e96)', marginTop: '0.35rem' }}>ID unik browser/mesin ini untuk membedakan booth.</p>
             </div>
 
             <div>
-              <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Nama Kiosk / Cabang</label>
-              <input
+              <label htmlFor="kiosk-kioskName" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Nama Kiosk / Cabang</label>
+              <AdminInput
                 type="text"
-                name="kioskName"
+                id="kiosk-kioskName" name="kioskName"
                 value={settings.kioskName || ''}
                 onChange={handleChange}
                 placeholder="Urbanmenphoto Booth"
-                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
+                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
               />
             </div>
 
             <div>
-              <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Nama Event</label>
-              <input
+              <label htmlFor="kiosk-eventName" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Nama Event</label>
+              <AdminInput
                 type="text"
-                name="eventName"
+                id="kiosk-eventName" name="eventName"
                 value={settings.eventName || ''}
                 onChange={handleChange}
                 placeholder="Contoh: Wedding Andi & Sinta"
-                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
+                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
               />
             </div>
 
             <div>
-              <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Lokasi Booth</label>
-              <input
+              <label htmlFor="kiosk-boothLocation" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Lokasi Booth</label>
+              <AdminInput
                 type="text"
-                name="boothLocation"
+                id="kiosk-boothLocation" name="boothLocation"
                 value={settings.boothLocation || ''}
                 onChange={handleChange}
                 placeholder="Contoh: Lobby Utama / Ballroom A"
-                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
+                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
               />
             </div>
 
-            <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Operator</label>
-              <input
+            <div className="sm:col-span-2">
+              <label htmlFor="kiosk-operatorName" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Operator</label>
+              <AdminInput
                 type="text"
-                name="operatorName"
+                id="kiosk-operatorName" name="operatorName"
                 value={settings.operatorName || ''}
                 onChange={handleChange}
                 placeholder="Nama operator yang jaga booth"
-                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
+                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
               />
             </div>
           </div>
-        </div>
-
-        <div style={{ marginBottom: '1.5rem', padding: '1.25rem', borderRadius: '8px', border: '1px solid #e5e7eb', background: '#f8fafc' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', marginBottom: '1rem' }}>
-            <div>
-              <h3 style={{ margin: 0, color: '#111827' }}>Network Settings</h3>
-              <p style={{ margin: '0.25rem 0 0', color: '#6b7280', fontSize: '0.85rem' }}>Atur alamat yang dipakai QR customer, gallery, dan koneksi backend.</p>
-            </div>
-            <button
-              type="button"
-              onClick={handleUseCurrentFrontendUrl}
-              style={{ padding: '0.65rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
-            >
-              Pakai URL Sekarang
-            </button>
           </div>
+        </section>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-            <div>
-              <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Public Frontend URL</label>
-              <input
-                type="url"
-                name="publicFrontendUrl"
-                value={settings.publicFrontendUrl || ''}
-                onChange={handleChange}
-                placeholder="http://192.168.1.10:5173"
-                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Public Gallery / QR URL</label>
-              <input
-                type="url"
-                name="publicGalleryBaseUrl"
-                value={settings.publicGalleryBaseUrl || ''}
-                onChange={handleChange}
-                placeholder="http://192.168.1.10:5173"
-                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
-              />
-              <p style={{ fontSize: '0.78rem', color: '#868e96', marginTop: '0.35rem' }}>QR akan menjadi URL ini + /gallery/id.</p>
-            </div>
-
-            <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Backend API URL</label>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '0.75rem' }}>
-                <input
-                  type="url"
-                  name="backendApiUrl"
-                  value={settings.backendApiUrl || ''}
-                  onChange={handleChange}
-                  placeholder={BACKEND_API_URL}
-                  style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
-                />
-                <button
-                  type="button"
-                  onClick={handleUseDefaultBackendUrl}
-                  style={{ padding: '0.65rem 1rem', background: 'white', color: '#111827', border: '1px solid #d1d5db', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
-                >
-                  Default
-                </button>
-              </div>
-            </div>
-
+        <section aria-labelledby="kiosk-camera-title" className="admin-settings-section">
+          <div className="admin-settings-section-label">
+            <h3 id="kiosk-camera-title">Kamera booth</h3>
+            <p>Refresh hanya membaca daftar. Test DSLR mengambil satu foto.</p>
           </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginTop: '1rem' }}>
-            <button
-              type="button"
-              onClick={() => handleCopyText(window.location.origin)}
-              style={{ padding: '0.75rem', background: 'white', color: '#374151', border: '1px solid #e5e7eb', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', textAlign: 'left', overflowWrap: 'anywhere' }}
-            >
-              Browser sekarang: {window.location.origin}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCopyText(getBackendApiUrl())}
-              style={{ padding: '0.75rem', background: 'white', color: '#374151', border: '1px solid #e5e7eb', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', textAlign: 'left', overflowWrap: 'anywhere' }}
-            >
-              Backend aktif: {getBackendApiUrl()}
-            </button>
-          </div>
-
-          {/(localhost|127\.0\.0\.1)/.test(`${settings.publicFrontendUrl || window.location.origin} ${settings.publicGalleryBaseUrl || ''}`) && (
-            <div style={{ marginTop: '1rem', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #bae0f9', background: '#fff7ed', color: '#9a3412', fontWeight: 800, fontSize: '0.86rem' }}>
-              Untuk test dari HP, ganti localhost menjadi IP komputer booth, contoh http://192.168.x.x:5173.
-            </div>
-          )}
-        </div>
-
-        <div style={{ marginBottom: '1.5rem', padding: '1.25rem', borderRadius: '8px', border: '1px solid #e5e7eb', background: '#fff7ed' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', marginBottom: '1rem' }}>
-            <div>
-              <label style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 'bold', color: '#495057' }}>Camera Device Booth</label>
-              <p style={{ fontSize: '0.82rem', color: '#868e96', margin: 0 }}>Dipilih admin/operator dan otomatis dipakai customer saat sesi foto.</p>
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1rem' }}>
+          <div className="admin-settings-fields">
+          <div className="admin-settings-camera-grid">
             {(settings.cameraProfiles || []).map((profile, index) => (
-              <div key={profile.id} style={{ padding: '1rem', borderRadius: '8px', border: '1px solid #bae0f9', background: 'white' }}>
-                <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: '#495057', fontSize: '0.9rem' }}>Posisi Kamera {index + 1}</label>
-                <input
+              <div key={profile.id} className="admin-ui-camera-profile">
+                <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Posisi Kamera {index + 1}</label>
+                <AdminInput
+                  aria-label={`Posisi Kamera ${index + 1}`}
                   value={profile.name || ''}
                   onChange={(event) => updateCameraProfile(profile.id, { name: event.target.value })}
                   placeholder={`Posisi Kamera ${index + 1}`}
-                  style={{ width: '100%', boxSizing: 'border-box', marginBottom: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da' }}
+                  style={{ width: '100%', boxSizing: 'border-box', marginBottom: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)' }}
                 />
-                <div style={{ marginBottom: '0.4rem', color: '#495057', fontWeight: 700, fontSize: '0.82rem' }}>Mode Kamera</div>
-                <select value={profile.captureMode || 'dslr'} onChange={(event) => updateCameraProfile(profile.id, { captureMode: event.target.value, deviceId: '', deviceLabel: '', tetherPort: '', useBrowserDefault: false })} style={{ width: '100%', marginBottom: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da', background: 'white' }}>
-                  <option value="dslr">DSLR (Canon EDSDK)</option>
+                <div style={{ marginBottom: '0.4rem', color: 'var(--admin-surface-fg,#495057)', fontWeight: 700, fontSize: '0.82rem' }}>Mode Kamera</div>
+                <AdminNativeSelect aria-label={`Mode Kamera ${index + 1}`} value={profile.captureMode || 'dslr'} onChange={(event) => updateCameraProfile(profile.id, { captureMode: event.target.value, deviceId: '', deviceLabel: '', tetherPort: '', useBrowserDefault: false })} style={{ width: '100%', marginBottom: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', background: 'var(--admin-input-bg,white)' }}>
+                  <option value="dslr">Canon DSLR USB</option>
                   <option value="webcam">Webcam (Browser / HP)</option>
-                </select>
+                </AdminNativeSelect>
 
                 {(profile.captureMode || 'dslr') === 'dslr' ? (
                   <>
-                    <div style={{ marginBottom: '0.4rem', color: '#495057', fontWeight: 700, fontSize: '0.82rem' }}>Canon DSLR via USB (gPhoto Mac atau EDSDK Windows)</div>
-                    <select value={profile.tetherPort || ''} onChange={(event) => updateCameraProfile(profile.id, { tetherPort: event.target.value })} style={{ width: '100%', marginTop: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da', background: 'white' }}>
-                      <option value="">Pilih DSLR dari Camera Agent</option>
+                    <div style={{ marginBottom: '0.4rem', color: 'var(--admin-surface-fg,#495057)', fontWeight: 700, fontSize: '0.82rem' }}>Canon DSLR via USB (gPhoto Mac atau EDSDK Windows)</div>
+                    <AdminNativeSelect aria-label={`Sumber Canon DSLR ${index + 1}`} value={profile.tetherPort || ''} onChange={(event) => updateCameraProfile(profile.id, { tetherPort: event.target.value })} style={{ width: '100%', marginTop: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', background: 'var(--admin-input-bg,white)' }}>
+                      <option value="">Pilih Canon DSLR</option>
+                      {profile.tetherPort && !dslrCameras.some(device => device.port === profile.tetherPort) && (
+                        <option value={profile.tetherPort} disabled>{profile.deviceLabel || 'Canon tersimpan'} (pilihan tersimpan)</option>
+                      )}
                       {dslrCameras.map(camera => <option key={camera.port} value={camera.port}>{camera.model} — {camera.stable === false ? `${camera.port} (ID sementara)` : camera.port}</option>)}
-                    </select>
+                    </AdminNativeSelect>
                   </>
                 ) : (
                   <>
-                    <div style={{ marginBottom: '0.4rem', color: '#495057', fontWeight: 700, fontSize: '0.82rem' }}>Pilih Webcam Device (Aktifkan Izin Kamera di Browser)</div>
-                    <select value={profile.useBrowserDefault ? 'browser-default' : profile.deviceId || ''}
+                    <div style={{ marginBottom: '0.4rem', color: 'var(--admin-surface-fg,#495057)', fontWeight: 700, fontSize: '0.82rem' }}>Pilih Webcam Device (Aktifkan Izin Kamera di Browser)</div>
+                    <AdminNativeSelect aria-label={`Sumber Webcam ${index + 1}`} value={profile.useBrowserDefault ? 'browser-default' : profile.deviceId || ''}
                       onChange={event => {
                         const useBrowserDefault = event.target.value === 'browser-default';
                         const deviceId = useBrowserDefault ? '' : event.target.value;
                         updateCameraProfile(profile.id, { deviceId, useBrowserDefault, deviceLabel: webcams.find(camera => camera.deviceId === deviceId)?.label || '' });
-                      }} style={{ width: '100%', marginTop: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid #ced4da', background: 'white' }}>
+                      }} style={{ width: '100%', marginTop: '0.6rem', padding: '0.7rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', background: 'var(--admin-input-bg,white)' }}>
                       <option value="" disabled>Pilih Webcam</option>
                       <option value="browser-default">Default Kamera ({profile.facingMode === 'environment' ? 'Belakang' : 'Depan'})</option>
                       {profile.deviceId && !webcams.some(camera => camera.deviceId === profile.deviceId) && <option value={profile.deviceId} disabled>{profile.deviceLabel || 'Webcam tersimpan'} (ID tersimpan)</option>}
                       {webcams.map((cam, index) => <option key={cam.deviceId} value={cam.deviceId}>{cam.label || `Kamera ${index + 1}`}</option>)}
-                    </select>
+                    </AdminNativeSelect>
                   </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => loadCameraDevices(profile, index + 1)}
-                  disabled={Boolean(refreshingCameraId)}
-                  style={{ width: '100%', marginTop: '0.6rem', padding: '0.65rem 0.8rem', background: '#111827', color: 'white', border: 'none', borderRadius: '8px', cursor: refreshingCameraId ? 'wait' : 'pointer', fontWeight: 'bold' }}
-                >
+                <Button type="button" variant="outline" onClick={() => loadCameraDevices(profile)}
+                  disabled={Boolean(refreshingCameraId)} className="mt-2 min-h-11">
                   {refreshingCameraId === profile.id ? `Mengecek Kamera ${index + 1}...` : `Refresh Kamera ${index + 1}`}
-                </button>
-                {lastRefreshedCameraId === profile.id && cameraMessage && (
-                  <div style={{ marginTop: '0.55rem', padding: '0.55rem 0.65rem', borderRadius: '7px', background: dslrCameras.length ? '#dcfce7' : '#fef2f2', color: dslrCameras.length ? '#166534' : '#b91c1c', fontSize: '0.78rem', fontWeight: 700, lineHeight: 1.35 }}>
-                    {cameraMessage}
-                  </div>
+                </Button>
+                {deviceListMessage?.id === profile.id && deviceListMessage.mode === (profile.captureMode || 'dslr') && (
+                  <AdminNotice notice={adminNotice(deviceListMessage.failed ? 'error' : 'info', deviceListMessage.text)} />
                 )}
                 {(() => {
                   const status = getCameraProfileStatus(profile);
                   return <div style={{ marginTop: '0.6rem', padding: '0.45rem 0.6rem', borderRadius: '7px', color: status.color, background: status.background, fontSize: '0.78rem', fontWeight: 800 }}>{status.text}</div>;
                 })()}
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.7rem', color: '#495057', fontSize: '0.85rem', fontWeight: 'bold' }}>
-                  <input type="checkbox" checked={Boolean(profile.enabled)} onChange={(event) => updateCameraProfile(profile.id, { enabled: event.target.checked })} style={{ width: 17, height: 17, accentColor: '#40a3eb' }} />
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.7rem', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.85rem', fontWeight: 'bold' }}>
+                  <AdminInput type="checkbox" checked={Boolean(profile.enabled)} onChange={(event) => updateCameraProfile(profile.id, { enabled: event.target.checked })} style={{ width: 17, height: 17, accentColor: 'var(--admin-control-primary,#40a3eb)' }} />
                   Aktifkan pilihan posisi ini
                 </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.45rem', color: '#495057', fontSize: '0.85rem', fontWeight: 'bold' }}>
-                  <input type="checkbox" checked={Boolean(profile.mirror)} onChange={(event) => updateCameraProfile(profile.id, { mirror: event.target.checked })} style={{ width: 17, height: 17, accentColor: '#40a3eb' }} />
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.45rem', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.85rem', fontWeight: 'bold' }}>
+                  <AdminInput type="checkbox" checked={Boolean(profile.mirror)} onChange={(event) => updateCameraProfile(profile.id, { mirror: event.target.checked })} style={{ width: 17, height: 17, accentColor: 'var(--admin-control-primary,#40a3eb)' }} />
                   Mirror preview & hasil
                 </label>
 
                 {profile.enabled && (
-                  <div style={{ marginTop: '1.25rem', paddingTop: '1.25rem', borderTop: '1px solid #e5e7eb' }}>
-                    <button
-                      type="button"
-                      onClick={() => handleTestCamera(profile.id)}
-                      disabled={isTestingCamera || macPreviewActive}
-                      style={{ width: '100%', padding: '0.85rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: isTestingCamera ? 'wait' : 'pointer', fontWeight: 'bold' }}
-                    >
+                  <div className="admin-settings-camera-test">
+                    <Button type="button" variant="outline" onClick={() => handleTestCamera(profile.id)}
+                      disabled={isTestingCamera || macPreviewActive} className="min-h-11">
                       {isTestingCamera && previewCameraId === profile.id ? 'Menyalakan...' : `Test Kamera ${index + 1}`}
-                    </button>
+                    </Button>
 
+                    <p className="mt-2 text-xs text-admin-muted-foreground">{(profile.captureMode || 'dslr') === 'dslr'
+                      ? 'Test Kamera akan mengambil satu foto. Untuk cek daftar saja, gunakan Refresh.'
+                      : 'Test Kamera membuka pratinjau webcam.'}</p>
                     {profile.captureMode === 'dslr' && profile.tetherPort === MAC_DSLR_SELECTOR && (
-                      <button type="button" disabled={isTestingCamera || (macPreviewActive && previewCameraId !== profile.id)
+                      <Button type="button" disabled={isTestingCamera || (macPreviewActive && previewCameraId !== profile.id)
                           || (!macPreviewActive && !dslrCameras.some(camera => camera.port === profile.tetherPort))}
                         onClick={() => toggleMacPreview(profile)}
-                        style={{ marginTop: '.55rem', padding: '.55rem .85rem', borderRadius: '8px', border: '1px solid #8795a1', background: 'white', color: '#1f2937' }}>
+                        style={{ marginTop: '.55rem', padding: '.55rem .85rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#8795a1)', background: 'var(--admin-surface-bg,white)', color: 'var(--admin-surface-fg,#1f2937)' }}>
                         {macPreviewActive && previewCameraId === profile.id ? 'Stop live preview' : 'Mulai live preview'}
-                      </button>
+                      </Button>
                     )}
                     {previewCameraId === profile.id && (
                       <div style={{ marginTop: '1rem' }}>
@@ -1028,19 +920,14 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
                             />
                           )}
                         </div>
-                        <button
+                        <Button
                           type="button"
                           onClick={handleStopPreview}
-                          style={{ width: '100%', padding: '0.85rem 1rem', background: 'white', color: '#111827', border: '1px solid #d1d5db', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}
+                          style={{ width: '100%', padding: '0.85rem 1rem', background: 'var(--admin-surface-bg,white)', color: 'var(--admin-surface-fg,#111827)', border: '1px solid var(--admin-control-stroke,#d1d5db)', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}
                         >
                           Stop Preview
-                        </button>
-                        {macPreviewError && <p role="alert" style={{ color: '#b91c1c' }}>{macPreviewError}</p>}
-                        {cameraMessage && (
-                          <div style={{ marginTop: '0.75rem', padding: '0.8rem', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e5e7eb', color: '#4b5563', fontSize: '0.82rem', lineHeight: 1.4 }}>
-                            {cameraMessage}
-                          </div>
-                        )}
+                        </Button>
+                        <AdminNotice notice={macPreviewError ? errorNotice('Preview DSLR belum tersedia. Periksa sambungan lalu coba lagi.') : cameraMessage} />
                       </div>
                     )}
                   </div>
@@ -1048,460 +935,115 @@ function KioskSettingsTab({ projectId, adminToken, onBack }) {
               </div>
             ))}
           </div>
-          <p style={{ margin: '0 0 1rem', fontSize: '0.78rem', color: '#868e96' }}>Pilih ID Canon berbeda untuk setiap posisi. ID berformat canon:serial bersifat permanen; jangan simpan pilihan bertanda ID sementara.</p>
-        </div>
-
-        <div style={{ marginBottom: '2rem', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-          <div style={{ flex: '1 1 200px' }}>
-            <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: '#495057' }}>Idle Timeout (Detik)</label>
-            <input
-              type="number"
-              name="idleTimeout"
-              value={settings.idleTimeout ?? 60}
-              onChange={handleChange}
-              min="10" max="300"
-              style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
-            />
-            <p style={{ fontSize: '0.8rem', color: '#868e96', marginTop: '0.3rem' }}>Waktu diam sebelum otomatis ke layar awal.</p>
+          <p className="admin-settings-help">Pakai perangkat berbeda untuk tiap posisi. Jangan simpan perangkat dengan ID sementara.</p>
           </div>
-          <div style={{ flex: '1 1 200px' }}>
-            <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: '#495057' }}>Countdown Kamera (Detik)</label>
-            <input
-              type="number"
-              name="cameraTimer"
-              value={settings.cameraTimer ?? 3}
-              onChange={handleChange}
-              min="1" max="15"
-              style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
-            />
-            <p style={{ fontSize: '0.8rem', color: '#868e96', marginTop: '0.3rem' }}>Waktu hitung mundur sebelum mengambil foto.</p>
+        </section>
+
+        <details className="admin-settings-network">
+          <summary id="kiosk-network-title" className="min-h-11 cursor-pointer py-3 text-sm font-semibold focus-visible:outline-2">Jaringan lanjutan</summary>
+          <div className="admin-settings-network-body">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p style={{ margin: '0.25rem 0 0', color: 'var(--admin-control-muted,#6b7280)', fontSize: '0.85rem' }}>Alamat lanjutan untuk kiosk dan integrasi lama. Bagian ini tidak mengubah alamat QR Wi-Fi yang dilaporkan server.</p>
+            </div>
+            <Button type="button" variant="outline" onClick={handleUseCurrentFrontendUrl} className="min-h-11 whitespace-normal">
+              Isi alamat dari halaman ini
+            </Button>
           </div>
-          <div style={{ flex: '1 1 200px' }}>
-            <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: '#495057' }}>Durasi Sesi (Menit)</label>
-            <input
-              type="number"
-              name="sessionTimer"
-              value={settings.sessionTimer ?? 5}
-              onChange={handleChange}
-              min="1" max="60"
-              step="0.5"
-              style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem' }}
-            />
-            <p style={{ fontSize: '0.8rem', color: '#868e96', marginTop: '0.3rem' }}>Waktu total durasi sesi pelanggan (dalam menit).</p>
-          </div>
-        </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          <button type="submit" style={{ padding: '0.8rem 2rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '1rem' }}>
-            Simpan Pengaturan
-          </button>
-          {savedMessage && <span style={{ color: '#10B981', fontWeight: 'bold' }}>✓ {savedMessage}</span>}
-        </div>
-      </form>
-    </div>
-  );
-}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="kiosk-publicFrontendUrl" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Alamat frontend lama (opsional)</label>
+              <AdminInput
+                type="url"
+                id="kiosk-publicFrontendUrl" name="publicFrontendUrl"
+                value={settings.publicFrontendUrl || ''}
+                onChange={handleChange}
+                placeholder="https://contoh.example (opsional)"
+                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
+              />
+            </div>
 
-const HealthPill = ({ status }) => {
-  const styles = {
-    ok: { background: '#dcfce7', color: '#166534', border: '1px solid #bbf7d0', label: 'OK' },
-    warn: { background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', label: 'Warning' },
-    fail: { background: '#fee2e2', color: '#991b1b', border: '1px solid #fecaca', label: 'Failed' },
-    checking: { background: '#e0f2fe', color: '#075985', border: '1px solid #bae6fd', label: 'Checking' },
-    idle: { background: '#f3f4f6', color: '#374151', border: '1px solid #e5e7eb', label: 'Idle' },
-  };
-  const style = styles[status] || styles.idle;
-  return (
-    <span style={{ padding: '0.28rem 0.7rem', borderRadius: '8px', fontWeight: 900, fontSize: '0.78rem', whiteSpace: 'nowrap', ...style }}>
-      {style.label}
-    </span>
-  );
-};
+            <div>
+              <label htmlFor="kiosk-publicGalleryBaseUrl" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Alamat galeri lama (opsional)</label>
+              <AdminInput
+                type="url"
+                id="kiosk-publicGalleryBaseUrl" name="publicGalleryBaseUrl"
+                value={settings.publicGalleryBaseUrl || ''}
+                onChange={handleChange}
+                placeholder="https://contoh.example (opsional)"
+                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
+              />
+              <p style={{ fontSize: '0.78rem', color: 'var(--admin-control-muted,#868e96)', marginTop: '0.35rem' }}>QR sesi baru memakai alamat galeri Wi-Fi dari server. Cek statusnya di Operasional → Perangkat.</p>
+            </div>
 
-const createHealthItem = (id, label, status, detail, meta = '') => ({ id, label, status, detail, meta });
-
-import { FILTER_CATEGORIES, getEditorFilterStyle, fetchCustomFilters } from '../utils/photoConfig.js';
-
-function FilterManagementTab({ adminToken }) {
-  const [loading, setLoading] = useState(true);
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [newFilter, setNewFilter] = useState({ name: '', category: 'CUSTOM', css: '', active: true });
-
-  const loadFilters = async () => {
-    setLoading(true);
-    await fetchCustomFilters();
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    loadFilters();
-  }, []);
-
-  const handleSaveFilter = async () => {
-    if (!newFilter.name || !newFilter.css) {
-      alert('Nama dan Aturan CSS wajib diisi!');
-      return;
-    }
-
-    try {
-      const res = await fetch(`${getBackendApiUrl()}/api/admin/filters`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${adminToken}`
-        },
-        body: JSON.stringify(newFilter)
-      });
-      if (res.ok) {
-        setShowAddModal(false);
-        setNewFilter({ name: '', category: 'CUSTOM', css: '', active: true });
-        loadFilters();
-      } else {
-        const err = await res.json();
-        alert('Gagal menyimpan filter: ' + (err.error || 'Unknown error'));
-      }
-    } catch (e) {
-      alert('Error: ' + e.message);
-    }
-  };
-
-  if (loading) {
-    return (
-      <div style={{ background: 'white', width: '100%', padding: '3rem', borderRadius: '8px', textAlign: 'center', color: '#6b7280' }}>
-        Memuat daftar filter...
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ background: 'white', width: '100%', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-        <div>
-          <h2 style={{ margin: 0, color: '#111827' }}>Manajemen Filter</h2>
-          <p style={{ margin: '0.4rem 0 0', color: '#6b7280' }}>Daftar efek warna filter yang tersedia untuk digunakan oleh pelanggan pada saat sesi foto (Studio Editor).</p>
-        </div>
-        <button
-          onClick={() => setShowAddModal(true)}
-          style={{ background: '#40a3eb', color: 'white', border: 'none', padding: '0.6rem 1.2rem', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', boxShadow: '0 2px 4px rgba(249, 115, 22, 0.2)' }}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-          </svg>
-          Tambah Filter
-        </button>
-      </div>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '3rem', marginTop: '2rem' }}>
-        {Object.entries(FILTER_CATEGORIES).filter(([category]) => category !== 'ALL').map(([category, filters]) => (
-          <div key={category}>
-            <h3 style={{ borderBottom: '2px solid #e5e7eb', paddingBottom: '0.5rem', marginBottom: '1.5rem', color: '#374151', fontSize: '1.1rem' }}>
-              Kategori: {category}
-            </h3>
-
-            {filters.length === 0 ? (
-              <p style={{ color: '#9ca3af', fontStyle: 'italic', fontSize: '0.9rem' }}>Belum ada filter di kategori ini.</p>
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '1.5rem' }}>
-                {filters.map(filterName => {
-                  const cssFilter = getEditorFilterStyle(filterName);
-                  return (
-                    <div key={filterName} style={{ background: '#ffffff', borderRadius: '8px', padding: '1rem', border: '1px solid #e5e7eb', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.05)' }}>
-                      <div style={{ position: 'relative', width: '100%', aspectRatio: '4/5', borderRadius: '8px', overflow: 'hidden', marginBottom: '1rem' }}>
-                        <div style={{ width: '100%', height: '100%', background: 'url(https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=400&h=500&fit=crop) center/cover', filter: cssFilter }}></div>
-                        <div style={{ position: 'absolute', top: '0', left: '0', background: '#40a3eb', color: 'white', padding: '0.2rem 0.6rem', borderBottomRightRadius: '8px', fontSize: '0.75rem', fontWeight: 'bold' }}>
-                          LUT
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', padding: '0 0.25rem' }}>
-                        <h4 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 'bold', color: '#111827' }}>{filterName}</h4>
-                        <p style={{ margin: 0, fontSize: '0.85rem', color: '#6b7280' }}>Terakhir Diperbarui: Jul 29 2026 at 20:22</p>
-                        <p style={{ margin: 0, fontSize: '0.85rem', color: '#6b7280' }}>Owned by me</p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-
-      {showAddModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}>
-          <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', width: '100%', maxWidth: '500px', boxShadow: '0 10px 25px rgba(0,0,0,0.2)' }}>
-            <h3 style={{ margin: '0 0 1.5rem', color: '#111827' }}>Tambah Filter Kustom</h3>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div>
-                <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem', color: '#374151', fontWeight: 'bold' }}>Nama Filter</label>
-                <input
-                  type="text"
-                  value={newFilter.name}
-                  onChange={(e) => setNewFilter({ ...newFilter, name: e.target.value })}
-                  placeholder="Misal: RETRO BREEZE"
-                  style={{ width: '100%', padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '1rem' }}
+            <div className="sm:col-span-2">
+              <label htmlFor="kiosk-backendApiUrl" style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.9rem' }}>Alamat API backend</label>
+              <div className="admin-settings-url-action">
+                <AdminInput
+                  type="url"
+                  id="kiosk-backendApiUrl" name="backendApiUrl"
+                  value={settings.backendApiUrl || ''}
+                  onChange={handleChange}
+                  placeholder={BACKEND_API_URL}
+                  style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid var(--admin-control-stroke,#ced4da)', fontSize: '1rem' }}
                 />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem', color: '#374151', fontWeight: 'bold' }}>Kategori</label>
-                <select
-                  value={newFilter.category}
-                  onChange={(e) => setNewFilter({ ...newFilter, category: e.target.value })}
-                  style={{ width: '100%', padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '1rem', background: 'white' }}
+                <Button
+                  type="button"
+                  onClick={handleUseDefaultBackendUrl}
+                  style={{ padding: '0.65rem 1rem', background: 'var(--admin-surface-bg,white)', color: 'var(--admin-surface-fg,#111827)', border: '1px solid var(--admin-control-stroke,#d1d5db)', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
                 >
-                  <option value="CUSTOM">CUSTOM</option>
-                  <option value="ESSENTIAL">ESSENTIAL</option>
-                  <option value="RETRO">RETRO</option>
-                  <option value="FUN">FUN</option>
-                  <option value="COOL">COOL</option>
-                </select>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem', color: '#374151', fontWeight: 'bold' }}>Aturan CSS (filter)</label>
-                <input
-                  type="text"
-                  value={newFilter.css}
-                  onChange={(e) => setNewFilter({ ...newFilter, css: e.target.value })}
-                  placeholder="Misal: sepia(0.5) contrast(1.2) brightness(0.9)"
-                  style={{ width: '100%', padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '1rem', fontFamily: 'monospace' }}
-                />
-                <p style={{ margin: '0.4rem 0 0', fontSize: '0.8rem', color: '#6b7280' }}>Masukkan value CSS filter (tanpa kata 'filter:').</p>
+                  Default
+                </Button>
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '1rem', marginTop: '2rem' }}>
-              <button
-                onClick={() => setShowAddModal(false)}
-                style={{ padding: '0.6rem 1.2rem', border: '1px solid #d1d5db', background: 'white', color: '#374151', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
-              >
-                Batal
-              </button>
-              <button
-                onClick={handleSaveFilter}
-                style={{ padding: '0.6rem 1.2rem', border: 'none', background: '#40a3eb', color: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}
-              >
-                Simpan Filter
-              </button>
-            </div>
           </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <Button
+              type="button"
+              onClick={() => handleCopyText(window.location.origin)}
+              style={{ padding: '0.75rem', background: 'var(--admin-surface-bg,white)', color: 'var(--admin-surface-fg,#374151)', border: '1px solid var(--admin-control-border,#e5e7eb)', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', textAlign: 'left', overflowWrap: 'anywhere' }}
+            >
+              Browser sekarang: {window.location.origin}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => handleCopyText(getBackendApiUrl())}
+              style={{ padding: '0.75rem', background: 'var(--admin-surface-bg,white)', color: 'var(--admin-surface-fg,#374151)', border: '1px solid var(--admin-control-border,#e5e7eb)', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', textAlign: 'left', overflowWrap: 'anywhere' }}
+            >
+              Backend aktif: {getBackendApiUrl()}
+            </Button>
+          </div>
+
+          </div>
+        </details>
+
+        <div className="admin-settings-save">
+          <Button type="submit" disabled={isUploadingCover} className="min-h-11 px-5" aria-describedby="kiosk-save-scope">
+            {savingSettings ? 'Menyimpan…' : 'Simpan Pengaturan'}
+          </Button>
+          <p id="kiosk-save-scope" className="admin-settings-save-scope">
+            {projectId ? 'Proyek ini saja; tidak mengaktifkannya.' : 'Setelan global saja.'}
+          </p>
         </div>
-      )}
-    </div>
-  );
-}
-function BoothHealthTab({ adminToken }) {
-  const [items, setItems] = useState([]);
-  const [checking, setChecking] = useState(false);
-  const [lastCheckedAt, setLastCheckedAt] = useState('');
-
-  const runChecks = async () => {
-    setChecking(true);
-    const nextItems = [];
-    const settings = getKioskSettings();
-    const activeBackendUrl = getBackendApiUrl();
-    const activeFrontendUrl = (settings.publicFrontendUrl || window.location.origin).replace(/\/$/, '');
-    const activeGalleryUrl = getPublicGalleryBaseUrl(settings);
-
-    try {
-      const startedAt = performance.now();
-      const health = await backendRequest('/health');
-      const durationMs = Math.round(performance.now() - startedAt);
-      nextItems.push(createHealthItem(
-        'backend',
-        'Backend API',
-        health?.ok ? 'ok' : 'warn',
-        health?.ok ? `Backend online (${durationMs} ms).` : 'Backend merespons, tapi status health tidak OK.',
-        activeBackendUrl,
-      ));
-    } catch (err) {
-      nextItems.push(createHealthItem('backend', 'Backend API', 'fail', err.message || 'Backend tidak bisa diakses.', activeBackendUrl));
-    }
-
-    try {
-      const me = await backendRequest('/api/admin/auth/me', adminToken);
-      nextItems.push(createHealthItem('admin', 'Admin Session', 'ok', `Login aktif sebagai ${me?.email || 'admin'}.`, me?.role ? `Role: ${me.role}` : ''));
-    } catch (err) {
-      nextItems.push(createHealthItem('admin', 'Admin Session', 'fail', err.message || 'Token admin tidak valid.'));
-    }
-
-    const configured = (settings.cameraProfiles || []).filter(profile => profile.enabled);
-    const dslrProfiles = configured.filter(profile => profile.captureMode === 'dslr');
-    const webcamProfiles = configured.filter(profile => profile.captureMode === 'webcam');
-    if (!configured.length) {
-      nextItems.push(createHealthItem('camera', 'Kamera booth', 'warn', 'Tidak ada posisi kamera aktif. Aktifkan posisi kamera dari pengaturan booth.'));
-    }
-
-    if (webcamProfiles.length) {
-      try {
-        // Enumeration does not turn cameras on or ask for permission.
-        const devices = await listVideoDevices();
-        const deviceIds = new Set(devices.map(device => device.deviceId));
-        const missing = webcamProfiles.filter(profile => profile.deviceId
-          ? !deviceIds.has(profile.deviceId)
-          : Boolean(profile.deviceLabel) || !devices.length);
-        const detail = missing.length
-          ? `${missing.length} posisi webcam belum terlihat di daftar browser. Cek izin browser, lalu gunakan Test Kamera atau pilih ulang perangkat.`
-          : `${webcamProfiles.length} dari ${webcamProfiles.length} posisi webcam terdeteksi di daftar browser. Gunakan Test Kamera untuk memeriksa preview.`;
-        nextItems.push(createHealthItem('webcam', 'Webcam browser', missing.length ? 'warn' : 'ok', detail));
-      } catch {
-        nextItems.push(createHealthItem('webcam', 'Webcam browser', 'warn', 'Daftar webcam tidak dapat dibaca. Cek izin browser, lalu gunakan Test Kamera.'));
-      }
-    }
-
-    if (dslrProfiles.length) {
-      try {
-        const cameras = await listDslrCameras();
-        if (!Array.isArray(cameras)) throw new Error('Daftar Canon DSLR tidak valid.');
-        const ports = new Set(cameras.map(camera => camera.port));
-        const matched = dslrProfiles.filter(profile => profile.tetherPort && ports.has(profile.tetherPort)).length;
-        const detail = !cameras.length
-          ? 'Canon EDSDK Bridge tidak mendeteksi DSLR. Cek sambungan kamera di PC booth.'
-          : matched < dslrProfiles.length
-            ? `${matched} dari ${dslrProfiles.length} posisi DSLR terdeteksi. Cek port yang dipilih di pengaturan booth.`
-            : `${matched} dari ${dslrProfiles.length} posisi DSLR terdeteksi. Gunakan Test Kamera untuk memeriksa hasil foto.`;
-        nextItems.push(createHealthItem('dslr', 'Canon DSLR (EDSDK)', !cameras.length ? 'fail' : matched < dslrProfiles.length ? 'warn' : 'ok', detail));
-      } catch (err) {
-        nextItems.push(createHealthItem('dslr', 'Canon DSLR (EDSDK)', 'fail', err.message || 'Tidak bisa membaca Canon EDSDK bridge.'));
-      }
-    }
-
-    try {
-      const key = `booth_health_probe_${Date.now()}`;
-      window.localStorage.setItem(key, 'ok');
-      window.localStorage.removeItem(key);
-      nextItems.push(createHealthItem('localStorage', 'Local Storage', 'ok', 'Setting booth bisa dibaca dan ditulis di browser ini.'));
-    } catch (err) {
-      nextItems.push(createHealthItem('localStorage', 'Local Storage', 'fail', 'Browser tidak bisa menulis localStorage. Setting booth tidak akan tersimpan.'));
-    }
-
-    try {
-      const galleryKeys = Object.keys(window.localStorage).filter(key => key.startsWith('potobox_gallery_'));
-      nextItems.push(createHealthItem(
-        'localGallery',
-        'Local Gallery Cache',
-        galleryKeys.length > 20 ? 'warn' : 'ok',
-        galleryKeys.length ? `${galleryKeys.length} cache gallery lokal tersimpan di browser.` : 'Tidak ada cache gallery lokal menumpuk.',
-      ));
-    } catch {
-      nextItems.push(createHealthItem('localGallery', 'Local Gallery Cache', 'warn', 'Tidak bisa membaca jumlah cache gallery lokal.'));
-    }
-
-    const frontendHost = (() => {
-      try {
-        return new URL(activeFrontendUrl).hostname;
-      } catch {
-        return window.location.hostname;
-      }
-    })();
-    const backendHost = (() => {
-      try {
-        return new URL(activeBackendUrl).hostname;
-      } catch {
-        return '';
-      }
-    })();
-    const galleryHost = (() => {
-      try {
-        return new URL(activeGalleryUrl).hostname;
-      } catch {
-        return '';
-      }
-    })();
-    const isFrontendLocal = ['localhost', '127.0.0.1', ''].includes(frontendHost);
-    const isBackendLocal = ['localhost', '127.0.0.1', ''].includes(backendHost);
-    const isGalleryLocal = ['localhost', '127.0.0.1', ''].includes(galleryHost);
-    nextItems.push(createHealthItem(
-      'network',
-      'Phone / QR Network',
-      isFrontendLocal || isBackendLocal || isGalleryLocal ? 'warn' : 'ok',
-      isFrontendLocal || isBackendLocal || isGalleryLocal
-        ? 'Masih memakai localhost/127.0.0.1. HP customer di WiFi lain tidak bisa membuka QR ini.'
-        : 'Frontend/backend memakai alamat jaringan, lebih siap untuk QR dibuka dari HP.',
-      `Frontend: ${activeFrontendUrl} | Gallery: ${activeGalleryUrl} | Backend: ${activeBackendUrl}`,
-    ));
-
-    setItems(nextItems);
-    setLastCheckedAt(new Date().toLocaleString('id-ID'));
-    setChecking(false);
-  };
-
-  useEffect(() => {
-    runChecks();
-  }, []);
-
-  const totals = items.reduce((acc, item) => {
-    acc[item.status] = (acc[item.status] || 0) + 1;
-    return acc;
-  }, {});
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', marginBottom: '1.5rem' }}>
-          <div>
-            <h2 style={{ margin: 0, color: '#111' }}>Booth Health Check</h2>
-            <p style={{ margin: '0.25rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>Cek kesiapan backend, kamera, printer, storage, dan QR network sebelum booth dipakai.</p>
-            {lastCheckedAt && <p style={{ margin: '0.45rem 0 0', color: '#9ca3af', fontSize: '0.82rem' }}>Terakhir dicek: {lastCheckedAt}</p>}
-          </div>
-          <button
-            type="button"
-            onClick={runChecks}
-            disabled={checking}
-            style={{ padding: '0.75rem 1.1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: checking ? 'wait' : 'pointer', fontWeight: 'bold' }}
-          >
-            {checking ? 'Checking...' : 'Run Check'}
-          </button>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.9rem', marginBottom: '1.25rem' }}>
-          <div style={{ padding: '1rem', borderRadius: '8px', background: '#f0fdf4', border: '1px solid #bbf7d0' }}>
-            <div style={{ color: '#166534', fontSize: '0.8rem', fontWeight: 900 }}>OK</div>
-            <div style={{ fontSize: '1.8rem', fontWeight: 900 }}>{totals.ok || 0}</div>
-          </div>
-          <div style={{ padding: '1rem', borderRadius: '8px', background: '#fffbeb', border: '1px solid #fde68a' }}>
-            <div style={{ color: '#92400e', fontSize: '0.8rem', fontWeight: 900 }}>Warning</div>
-            <div style={{ fontSize: '1.8rem', fontWeight: 900 }}>{totals.warn || 0}</div>
-          </div>
-          <div style={{ padding: '1rem', borderRadius: '8px', background: '#fef2f2', border: '1px solid #fecaca' }}>
-            <div style={{ color: '#991b1b', fontSize: '0.8rem', fontWeight: 900 }}>Failed</div>
-            <div style={{ fontSize: '1.8rem', fontWeight: 900 }}>{totals.fail || 0}</div>
-          </div>
-        </div>
-
-        <div style={{ display: 'grid', gap: '0.85rem' }}>
-          {items.map(item => (
-            <div key={item.id} style={{ display: 'grid', gridTemplateColumns: '180px 110px minmax(0, 1fr)', gap: '1rem', alignItems: 'center', padding: '1rem', borderRadius: '8px', border: '1px solid #e5e7eb', background: '#fff' }}>
-              <div style={{ fontWeight: 900, color: '#111827' }}>{item.label}</div>
-              <HealthPill status={item.status} />
-              <div>
-                <div style={{ color: '#374151', fontWeight: 700 }}>{item.detail}</div>
-                {item.meta && <div style={{ color: '#9ca3af', fontSize: '0.8rem', marginTop: '0.25rem', overflowWrap: 'anywhere' }}>{item.meta}</div>}
-              </div>
-            </div>
-          ))}
-          {!items.length && (
-            <div style={{ padding: '2rem', textAlign: 'center', color: '#6b7280', border: '1px dashed #d1d5db', borderRadius: '8px' }}>
-              Klik Run Check untuk mulai cek booth.
-            </div>
-          )}
-        </div>
-      </div>
-
-
+        </fieldset>
+        <AdminNotice notice={saveError ? errorNotice(saveError) : savedMessage ? successNotice(savedMessage) : settingsInfo} />
+      </form>
     </div>
   );
 }
 
 function RecoveryTab() {
   const getRecoveryKey = (session = {}) => session?.backendSessionId || session?.localGalleryId || session?.id || '';
-  const [history, setHistory] = useState(() => getRecoveryHistory());
-  const [recovery, setRecovery] = useState(() => getRecoverySession() || getRecoveryHistory()[0] || null);
-  const [message, setMessage] = useState('');
+  const [history, setHistory] = useState([]);
+  const [recovery, setRecovery] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [readError, setReadError] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
+  const retrying = useRef(false);
   const [isPrintActive, setIsPrintActive] = useState(false);
 
   useEffect(() => {
@@ -1511,31 +1053,37 @@ function RecoveryTab() {
   }, []);
 
   const refresh = () => {
-    const nextHistory = getRecoveryHistory();
-    const currentKey = getRecoveryKey(recovery);
-    setHistory(nextHistory);
-    setRecovery(nextHistory.find(item => getRecoveryKey(item) === currentKey) || getRecoverySession() || nextHistory[0] || null);
-    setMessage('');
+    try {
+      const nextHistory = getAdminRecoveryHistory();
+      const currentKey = getRecoveryKey(recovery);
+      setHistory(nextHistory);
+      setRecovery(nextHistory.find(item => getRecoveryKey(item) === currentKey) || nextHistory[0] || null);
+      setReadError(false);
+    } catch {
+      setReadError(true);
+    } finally {
+      setLoaded(true);
+    }
   };
+  useEffect(refresh, []);
 
   const selectRecovery = (session) => {
     setRecovery(session);
-    setMessage('');
+    setNotice(null);
   };
 
   const handleRetrySave = async () => {
-    if (!recovery?.backendSessionId || !recovery?.customerToken || !recovery?.finalizePayload) {
-      setMessage('Payload backend/session token tidak tersedia. Hanya bisa print ulang atau buka gallery lokal.');
-      return;
-    }
+    if (retrying.current || !recovery?.backendSessionId || !recovery?.customerToken || !recovery?.finalizePayload) return;
+    retrying.current = true;
     setSaving(true);
-    setMessage('Menyimpan ulang ke backend...');
+    setNotice(null);
     try {
       const finalized = await backendRequest(`/api/sessions/${recovery.backendSessionId}/finalize`, null, {
         method: 'POST',
         sessionToken: recovery.customerToken,
         body: JSON.stringify(recovery.finalizePayload),
       });
+      if (finalized?.id !== recovery.backendSessionId || finalized.status !== 'finalized') throw new Error('Unconfirmed recovery.');
       const downloadUrl = `${getPublicGalleryBaseUrl()}/gallery/${recovery.backendSessionId}`;
       const next = {
         ...recovery,
@@ -1545,28 +1093,24 @@ function RecoveryTab() {
         backendDownloadUrl: finalized?.downloadUrl || recovery.backendDownloadUrl || '',
         finalizedAt: new Date().toISOString(),
       };
-      saveRecoverySession(next);
+      const cached = saveRecoverySession(next);
       setRecovery(next);
-      setHistory(getRecoveryHistory());
-      setMessage('Sesi berhasil disimpan ulang ke backend.');
+      if (cached) refresh();
+      setNotice(cached ? successNotice('Sesi berhasil disimpan ulang di server.')
+        : errorNotice('Server telah menyimpan sesi, tetapi salinan pemulihan lokal belum diperbarui.'));
     } catch (err) {
-      const next = {
-        ...recovery,
-        status: 'failed',
-        error: err.message || 'Retry save gagal.',
-      };
-      saveRecoverySession(next);
-      setRecovery(next);
-      setHistory(getRecoveryHistory());
-      setMessage(next.error);
+      const message = err.status === 409 ? 'Sesi sudah memiliki galeri. Periksa galeri sebelum mencoba lagi.'
+        : adminErrorText(err, 'Simpanan ulang belum terkonfirmasi. Draft tetap ada.');
+      setNotice(errorNotice(message));
     } finally {
+      retrying.current = false;
       setSaving(false);
     }
   };
 
   const handlePrintAgain = () => {
     if (!recovery?.printImage) {
-      setMessage('Tidak ada file print tersimpan untuk sesi terakhir.');
+      setNotice(infoNotice('Tidak ada file cetak yang tersimpan untuk sesi ini.'));
       return;
     }
     setIsPrintActive(true);
@@ -1574,6 +1118,7 @@ function RecoveryTab() {
       try {
         window.print();
       } catch (err) {
+        setNotice(errorNotice('Dialog cetak tidak dapat dibuka.'));
         reportMonitoringError({
           category: 'print',
           sessionId: recovery?.backendSessionId || recovery?.id || '',
@@ -1590,18 +1135,27 @@ function RecoveryTab() {
   const handleRemoveSelected = () => {
     const sessionKey = getRecoveryKey(recovery);
     if (!sessionKey) return;
-    removeRecoverySession(sessionKey);
-    const nextHistory = getRecoveryHistory();
-    setHistory(nextHistory);
-    setRecovery(nextHistory[0] || null);
-    setMessage('Sesi recovery terpilih dibersihkan.');
+    try {
+      if (!removeRecoverySession(sessionKey)) throw new Error('Unconfirmed local delete.');
+      const nextHistory = getAdminRecoveryHistory();
+      if (nextHistory.some(item => getRecoveryKey(item) === sessionKey)) throw new Error('Unconfirmed local delete.');
+      setHistory(nextHistory);
+      setRecovery(nextHistory[0] || null);
+      setNotice(successNotice('Draft terpilih dihapus dari browser ini.'));
+    } catch {
+      setNotice(errorNotice('Draft lokal belum terkonfirmasi terhapus. Muat ulang daftar untuk memeriksa.'));
+    }
   };
 
   const handleClearAll = () => {
-    clearRecoveryHistory();
-    setHistory([]);
-    setRecovery(null);
-    setMessage('Semua recovery history dibersihkan.');
+    try {
+      if (!clearRecoveryHistory() || getAdminRecoveryHistory().length) throw new Error('Unconfirmed local clear.');
+      setHistory([]);
+      setRecovery(null);
+      setNotice(successNotice('Semua draft lokal di browser ini dibersihkan.'));
+    } catch {
+      setNotice(errorNotice('Draft lokal belum bisa dibersihkan. Muat ulang daftar untuk memeriksa.'));
+    }
   };
 
   const status = recovery?.status || 'idle';
@@ -1632,48 +1186,35 @@ function RecoveryTab() {
         </div>
       )}
 
-      <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', marginBottom: '1.5rem' }}>
-          <div>
-            <h2 style={{ margin: 0, color: '#111' }}>Session Recovery History</h2>
-            <p style={{ margin: '0.25rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>Pilih beberapa sesi terakhir untuk retry save/print tanpa customer foto ulang.</p>
-          </div>
-          <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <button onClick={refresh} style={{ padding: '0.65rem 1rem', borderRadius: '8px', border: '1px solid #e5e7eb', background: '#f8f9fa', color: '#111', cursor: 'pointer', fontWeight: 'bold' }}>
-              Refresh
-            </button>
-            <button onClick={handleClearAll} disabled={!history.length} style={{ padding: '0.65rem 1rem', borderRadius: '8px', border: '1px solid #fecaca', background: history.length ? '#fee2e2' : '#f1f5f9', color: history.length ? '#dc2626' : '#94a3b8', cursor: history.length ? 'pointer' : 'not-allowed', fontWeight: 'bold' }}>
-              Clear All
-            </button>
-          </div>
-        </div>
+      <section className="admin-ui-panel">
+        <AdminPageHeader title="Pemulihan lokal" description="Draft dari browser ini. Bukan pemulihan QR galeri Wi-Fi.">
+          <Button type="button" variant="outline" onClick={refresh} disabled={saving}>Refresh</Button>
+          <Button type="button" variant="ghost" className="admin-ui-danger" onClick={handleClearAll} disabled={!history.length || saving || readError}>Hapus semua draft</Button>
+        </AdminPageHeader>
+        <AdminNotice notice={readError ? errorNotice('Draft lokal tidak dapat dibaca. Riwayat terakhir tetap dipertahankan.') : null} onAction={refresh} busy={saving} />
+        <AdminNotice notice={notice} />
+        {saving && <p role="status">Menyimpan ulang ke server…</p>}
 
-        {message && (
-          <div style={{ marginBottom: '1rem', padding: '0.9rem 1rem', borderRadius: '8px', background: message.includes('berhasil') ? '#dcfce7' : '#fff7ed', color: message.includes('berhasil') ? '#166534' : '#9a3412', fontWeight: 800 }}>
-            {message}
-          </div>
-        )}
-
-        {!history.length && !recovery ? (
-          <div style={{ padding: '2rem', borderRadius: '8px', border: '1px dashed #d1d5db', color: '#6b7280', textAlign: 'center' }}>
+        {!loaded ? <p role="status">Memuat draft lokal…</p> : !history.length && !recovery && readError ? null : !history.length && !recovery ? (
+          <div style={{ padding: '2rem', borderRadius: '8px', border: '1px dashed var(--admin-control-stroke,#d1d5db)', color: 'var(--admin-control-muted,#6b7280)', textAlign: 'center' }}>
             Belum ada recovery history yang bisa dipakai di browser booth ini.
           </div>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: '320px minmax(0, 1fr)', gap: '1.5rem', alignItems: 'start' }}>
-            <div style={{ borderRadius: '8px', border: '1px solid #e5e7eb', background: '#f8fafc', overflow: 'hidden' }}>
-              <div style={{ padding: '0.9rem 1rem', borderBottom: '1px solid #e5e7eb', background: 'white' }}>
-                <div style={{ fontWeight: 900, color: '#111827' }}>Sesi Terakhir</div>
-                <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.2rem' }}>{history.length} sesi tersimpan di browser booth ini</div>
+          <div className="admin-ui-recovery-grid">
+            <div style={{ borderRadius: '8px', border: '1px solid var(--admin-control-border,#e5e7eb)', background: 'var(--admin-control-secondary,#f8fafc)', overflow: 'hidden' }}>
+              <div style={{ padding: '0.9rem 1rem', borderBottom: '1px solid var(--admin-control-border,#e5e7eb)', background: 'var(--admin-surface-bg,white)' }}>
+                <div style={{ fontWeight: 900, color: 'var(--admin-surface-fg,#111827)' }}>Sesi Terakhir</div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--admin-control-muted,#64748b)', marginTop: '0.2rem' }}>{history.length} sesi tersimpan di browser booth ini</div>
               </div>
               <div style={{ display: 'grid', gap: '0.65rem', padding: '0.75rem', maxHeight: '620px', overflowY: 'auto' }}>
                 {history.map((session, index) => {
                   const sessionKey = getRecoveryKey(session);
                   const isSelected = sessionKey === selectedKey;
                   return (
-                    <button
+                    <Button
                       key={sessionKey || index}
                       type="button"
-                      onClick={() => selectRecovery(session)}
+                      aria-pressed={isSelected} onClick={() => selectRecovery(session)} disabled={saving}
                       style={{
                         display: 'grid',
                         gridTemplateColumns: '74px minmax(0, 1fr)',
@@ -1681,45 +1222,45 @@ function RecoveryTab() {
                         width: '100%',
                         padding: '0.65rem',
                         borderRadius: '8px',
-                        border: isSelected ? '2px solid #40a3eb' : '1px solid #e5e7eb',
-                        background: isSelected ? '#fff7ed' : 'white',
+                        border: isSelected ? '2px solid var(--admin-control-ring,#40a3eb)' : '1px solid var(--admin-control-border,#e5e7eb)',
+                        background: isSelected ? 'var(--admin-control-accent,#fff7ed)' : 'white',
                         cursor: 'pointer',
                         textAlign: 'left',
                       }}
                     >
-                      <div style={{ width: 74, height: 74, borderRadius: '8px', overflow: 'hidden', background: '#e5e7eb', display: 'grid', placeItems: 'center' }}>
+                      <div style={{ width: 74, height: 74, borderRadius: '8px', overflow: 'hidden', background: 'var(--admin-control-secondary,#e5e7eb)', display: 'grid', placeItems: 'center' }}>
                         {session.printImage || session.finalImage ? (
                           <img src={session.printImage || session.finalImage} alt="Recovery thumbnail" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         ) : (
-                          <span style={{ color: '#94a3b8', fontWeight: 900, fontSize: '0.75rem' }}>NO IMG</span>
+                          <span style={{ color: 'var(--admin-control-muted,#94a3b8)', fontWeight: 900, fontSize: '0.75rem' }}>NO IMG</span>
                         )}
                       </div>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', alignItems: 'center', marginBottom: '0.35rem' }}>
-                          <span style={{ fontWeight: 900, color: '#111827', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <span style={{ fontWeight: 900, color: 'var(--admin-surface-fg,#111827)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {session.backendSessionId ? `#${session.backendSessionId.slice(0, 8)}` : session.localGalleryId || 'Local session'}
                           </span>
                           <StatusBadge status={session.status || 'idle'} />
                         </div>
-                        <div style={{ color: '#64748b', fontSize: '0.78rem', fontWeight: 700 }}>
+                        <div style={{ color: 'var(--admin-control-muted,#64748b)', fontSize: '0.78rem', fontWeight: 700 }}>
                           {formatDateTime(session.updatedAt || session.createdAt)}
                         </div>
-                        <div style={{ color: session.error ? '#dc2626' : '#94a3b8', fontSize: '0.75rem', marginTop: '0.25rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {session.error || (session.downloadUrl ? 'Gallery link tersedia' : 'Menunggu hasil')}
+                        <div style={{ color: session.error ? 'var(--admin-control-danger,#dc2626)' : 'var(--admin-control-muted,#94a3b8)', fontSize: '0.75rem', marginTop: '0.25rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {session.error ? 'Penyimpanan sebelumnya gagal.' : (session.downloadUrl ? 'Gallery link tersedia' : 'Menunggu hasil')}
                         </div>
                       </div>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '260px minmax(0, 1fr)', gap: '1.25rem', alignItems: 'start' }}>
-              <div style={{ borderRadius: '8px', border: '1px solid #e5e7eb', overflow: 'hidden', background: '#f8fafc' }}>
+            <div className="admin-ui-recovery-detail">
+              <div style={{ borderRadius: '8px', border: '1px solid var(--admin-control-border,#e5e7eb)', overflow: 'hidden', background: 'var(--admin-control-secondary,#f8fafc)' }}>
                 {recovery?.printImage ? (
                   <img src={recovery.printImage} alt="Selected print preview" style={{ width: '100%', display: 'block', maxHeight: '420px', objectFit: 'contain', background: 'white' }} />
                 ) : (
-                  <div style={{ aspectRatio: '2/3', display: 'grid', placeItems: 'center', color: '#9ca3af', fontWeight: 900 }}>No Print Preview</div>
+                  <div style={{ aspectRatio: '2/3', display: 'grid', placeItems: 'center', color: 'var(--admin-control-muted,#9ca3af)', fontWeight: 900 }}>No Print Preview</div>
                 )}
               </div>
 
@@ -1728,53 +1269,32 @@ function RecoveryTab() {
                   {[
                     ['Status', <StatusBadge status={status} />],
                     ['Session ID', recovery?.backendSessionId || recovery?.localGalleryId || '-'],
-                    ['Download URL', recovery?.downloadUrl || '-'],
+                    ['Tautan lama', recovery?.downloadUrl ? 'Tersimpan' : 'Tidak tersedia'],
                     ['Created', formatDateTime(recovery?.createdAt)],
                     ['Updated', formatDateTime(recovery?.updatedAt)],
-                    ['Error', recovery?.error || '-'],
+                    ['Error', recovery?.error ? 'Penyimpanan sebelumnya gagal.' : '-'],
                     ['Backend Retry', hasBackendRetry ? 'Available' : 'Not available'],
                   ].map(([label, value]) => (
-                    <div key={label} style={{ display: 'grid', gridTemplateColumns: '130px minmax(0, 1fr)', gap: '1rem', paddingBottom: '0.7rem', borderBottom: '1px solid #f1f5f9' }}>
-                      <div style={{ color: '#64748b', fontWeight: 900 }}>{label}</div>
-                      <div style={{ color: '#111827', fontWeight: 700, overflowWrap: 'anywhere' }}>{value}</div>
+                    <div key={label} style={{ display: 'grid', gridTemplateColumns: '130px minmax(0, 1fr)', gap: '1rem', paddingBottom: '0.7rem', borderBottom: '1px solid var(--admin-control-border,#f1f5f9)' }}>
+                      <div style={{ color: 'var(--admin-control-muted,#64748b)', fontWeight: 900 }}>{label}</div>
+                      <div style={{ color: 'var(--admin-surface-fg,#111827)', fontWeight: 700, overflowWrap: 'anywhere' }}>{value}</div>
                     </div>
                   ))}
                 </div>
 
-                <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-                  <button
-                    onClick={handleRetrySave}
-                    disabled={!hasBackendRetry || saving}
-                    style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: 'none', background: hasBackendRetry ? '#40a3eb' : '#cbd5e1', color: 'white', cursor: hasBackendRetry && !saving ? 'pointer' : 'not-allowed', fontWeight: 900 }}
-                  >
-                    {saving ? 'Retrying...' : 'Retry Save Backend'}
-                  </button>
-                  <button
-                    onClick={handlePrintAgain}
-                    disabled={!recovery?.printImage}
-                    style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid #d1d5db', background: 'white', color: '#111827', cursor: recovery?.printImage ? 'pointer' : 'not-allowed', fontWeight: 900 }}
-                  >
-                    Print Ulang
-                  </button>
-                  {recovery?.downloadUrl && (
-                    <button
-                      onClick={() => window.open(recovery.downloadUrl, '_blank', 'noopener,noreferrer')}
-                      style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', cursor: 'pointer', fontWeight: 900 }}
-                    >
-                      Buka Gallery
-                    </button>
-                  )}
-                  <button
-                    onClick={handleRemoveSelected}
-                    disabled={!recovery}
-                    style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid #fecaca', background: recovery ? '#fee2e2' : '#f1f5f9', color: recovery ? '#dc2626' : '#94a3b8', cursor: recovery ? 'pointer' : 'not-allowed', fontWeight: 900 }}
-                  >
-                    Hapus Sesi Ini
-                  </button>
+                <div className="admin-ui-actions">
+                  <Button type="button" onClick={handleRetrySave} disabled={!hasBackendRetry || saving}>
+                    {saving ? 'Menyimpan…' : 'Coba simpan ulang'}
+                  </Button>
+                  <Button type="button" variant="outline" onClick={handlePrintAgain} disabled={!recovery?.printImage}>Cetak ulang</Button>
+                  {recovery?.downloadUrl && <Button type="button" variant="outline"
+                    onClick={() => window.open(recovery.downloadUrl, '_blank', 'noopener,noreferrer')}>Buka galeri lama</Button>}
+                  <Button type="button" variant="ghost" className="admin-ui-danger"
+                    onClick={handleRemoveSelected} disabled={!recovery || saving || readError}>Hapus draft ini</Button>
                 </div>
 
                 {history.length >= 8 && (
-                  <div style={{ marginTop: '1rem', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #bae0f9', background: '#fff7ed', color: '#9a3412', fontWeight: 800, fontSize: '0.85rem' }}>
+                  <div style={{ marginTop: '1rem', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid var(--admin-warning-line,#bae0f9)', background: 'var(--admin-warning-bg,#fff7ed)', color: 'var(--admin-warning-text,#9a3412)', fontWeight: 800, fontSize: '0.85rem' }}>
                     Browser menyimpan maksimal 10 recovery session. Kalau file foto terlalu besar, history otomatis disusutkan agar sesi terbaru tetap aman.
                   </div>
                 )}
@@ -1782,7 +1302,7 @@ function RecoveryTab() {
             </div>
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }
@@ -1805,47 +1325,56 @@ function StorageManagementTab({ adminToken }) {
   const [localCacheCount, setLocalCacheCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [cleanupLoading, setCleanupLoading] = useState(false);
-  const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState(null);
   const [error, setError] = useState('');
+  const runningCleanup = useRef(false);
+  const statsRequest = useRef(0);
 
   const countLocalCache = () => {
     try {
       const count = Object.keys(window.localStorage).filter(key => key.startsWith('potobox_gallery_')).length;
       setLocalCacheCount(count);
     } catch {
-      setLocalCacheCount(0);
+      setLocalCacheCount(null);
     }
   };
 
   const loadStats = async () => {
+    const read = ++statsRequest.current;
     setLoading(true);
     setError('');
     try {
       const data = await backendRequest('/api/admin/storage', adminToken);
-      setStats(data);
-      countLocalCache();
+      if (['storageBytes','storageFiles','totalSessions','expiredSessions','finalizedSessions','paidSessions'].some(key => !Number.isSafeInteger(data?.[key]) || data[key] < 0)) throw new Error('Invalid storage.');
+      if (read === statsRequest.current) setStats(data);
     } catch (err) {
-      setError(err.message || 'Gagal memuat storage stats.');
+      if (read === statsRequest.current) setError(adminErrorText(err, 'Ringkasan penyimpanan belum dapat dimuat.'));
     } finally {
-      setLoading(false);
+      if (read === statsRequest.current) { countLocalCache(); setLoading(false); }
     }
   };
 
   useEffect(() => {
-    loadStats();
+    void loadStats();
+    return () => { statsRequest.current += 1; };
   }, [adminToken]);
 
   const handleCleanupExpired = async () => {
+    if (runningCleanup.current) return;
+    runningCleanup.current = true;
     setCleanupLoading(true);
-    setMessage('');
-    setError('');
+    setNotice(null);
     try {
       const result = await backendRequest('/api/admin/cleanup', adminToken, { method: 'POST' });
-      setMessage(`Cleanup selesai: ${result.deletedSessions || 0} sesi dan ${result.deletedFiles || 0} file dihapus.`);
+      if (['deletedSessions','deletedFiles'].some(key => !Number.isSafeInteger(result?.[key]) || result[key] < 0)) throw new Error('Unconfirmed cleanup.');
+      setNotice(result.deletedSessions || result.deletedFiles
+        ? successNotice(`Server menghapus ${result.deletedSessions} sesi dan ${result.deletedFiles} file.`)
+        : infoNotice('Tidak ada sesi kedaluwarsa atau file untuk dibersihkan.'));
       await loadStats();
     } catch (err) {
-      setError(err.message || 'Cleanup gagal.');
+      setNotice(errorNotice(adminErrorText(err, 'Pembersihan belum terkonfirmasi. Muat ulang ringkasan untuk memeriksa.')));
     } finally {
+      runningCleanup.current = false;
       setCleanupLoading(false);
     }
   };
@@ -1856,87 +1385,46 @@ function StorageManagementTab({ adminToken }) {
         .filter(key => key.startsWith('potobox_gallery_'))
         .forEach(key => window.localStorage.removeItem(key));
       countLocalCache();
-      setMessage('Cache gallery lokal browser berhasil dibersihkan.');
+      if (Object.keys(window.localStorage).some(key => key.startsWith('potobox_gallery_'))) throw new Error('Local cleanup unconfirmed.');
+      setNotice(successNotice('Cache galeri lokal browser dibersihkan.'));
     } catch {
-      setError('Gagal membersihkan cache lokal browser.');
+      setNotice(errorNotice('Cache lokal belum bisa dibersihkan.'));
     }
   };
 
-  const cards = [
-    { label: 'Storage Used', value: formatBytes(stats?.storageBytes), tone: '#40a3eb' },
-    { label: 'Storage Files', value: stats?.storageFiles ?? '-', tone: '#3b82f6' },
-    { label: 'Total Sessions', value: stats?.totalSessions ?? '-', tone: '#111827' },
-    { label: 'Expired Sessions', value: stats?.expiredSessions ?? '-', tone: (stats?.expiredSessions || 0) > 0 ? '#dc2626' : '#16a34a' },
-    { label: 'Finalized', value: stats?.finalizedSessions ?? '-', tone: '#16a34a' },
-    { label: 'Paid Not Finalized', value: stats?.paidSessions ?? '-', tone: '#ca8a04' },
+  const numbers = [
+    ['Ruang terpakai', stats?.storageBytes == null ? null : formatBytes(stats.storageBytes)],
+    ['File tersimpan', stats?.storageFiles],
+    ['Semua sesi', stats?.totalSessions],
+    ['Kedaluwarsa', stats?.expiredSessions],
+    ['Sesi selesai', stats?.finalizedSessions],
+    ['Dibayar, belum selesai', stats?.paidSessions],
   ];
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', marginBottom: '1.5rem' }}>
-          <div>
-            <h2 style={{ margin: 0, color: '#111' }}>Storage Management</h2>
-            <p style={{ margin: '0.25rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>Pantau file hasil foto/video dan bersihkan sesi expired.</p>
-          </div>
-          <button
-            type="button"
-            onClick={loadStats}
-            disabled={loading}
-            style={{ padding: '0.7rem 1rem', borderRadius: '8px', border: '1px solid #e5e7eb', background: '#f8f9fa', color: '#111', cursor: loading ? 'wait' : 'pointer', fontWeight: 'bold' }}
-          >
-            {loading ? 'Loading...' : 'Refresh'}
-          </button>
-        </div>
-
-        {message && <div style={{ marginBottom: '1rem', padding: '0.9rem 1rem', borderRadius: '8px', background: '#dcfce7', color: '#166534', fontWeight: 800 }}>{message}</div>}
-        {error && <div style={{ marginBottom: '1rem', padding: '0.9rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', fontWeight: 800 }}>{error}</div>}
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-          {cards.map(card => (
-            <div key={card.label} style={{ padding: '1.2rem', borderRadius: '8px', border: '1px solid #e5e7eb', background: '#fff' }}>
-              <div style={{ color: '#64748b', fontSize: '0.78rem', fontWeight: 900, textTransform: 'uppercase' }}>{card.label}</div>
-              <div style={{ color: card.tone, fontSize: '2rem', fontWeight: 900, marginTop: '0.35rem' }}>{card.value}</div>
-            </div>
-          ))}
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-          <div style={{ padding: '1.2rem', borderRadius: '8px', border: '1px solid #bae0f9', background: '#fff7ed' }}>
-            <h3 style={{ margin: '0 0 0.5rem', color: '#111827' }}>Backend Expired Cleanup</h3>
-            <p style={{ margin: '0 0 1rem', color: '#64748b', fontSize: '0.9rem', lineHeight: 1.5 }}>Menghapus sesi yang sudah expired beserta file di backend storage. Sesi aktif tidak ikut dihapus.</p>
-            <button
-              type="button"
-              onClick={handleCleanupExpired}
-              disabled={cleanupLoading}
-              style={{ width: '100%', padding: '0.85rem 1rem', borderRadius: '8px', border: 'none', background: '#40a3eb', color: 'white', cursor: cleanupLoading ? 'wait' : 'pointer', fontWeight: 900 }}
-            >
-              {cleanupLoading ? 'Cleaning...' : `Cleanup Expired (${stats?.expiredSessions || 0})`}
-            </button>
-          </div>
-
-          <div style={{ padding: '1.2rem', borderRadius: '8px', border: '1px solid #dbeafe', background: '#eff6ff' }}>
-            <h3 style={{ margin: '0 0 0.5rem', color: '#111827' }}>Browser Local Gallery Cache</h3>
-            <p style={{ margin: '0 0 1rem', color: '#64748b', fontSize: '0.9rem', lineHeight: 1.5 }}>{localCacheCount} cache gallery lokal tersimpan di browser booth ini. Ini hanya fallback lokal, bukan backend gallery.</p>
-            <button
-              type="button"
-              onClick={handleClearLocalCache}
-              disabled={localCacheCount === 0}
-              style={{ width: '100%', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #bfdbfe', background: localCacheCount ? 'white' : '#dbeafe', color: '#1d4ed8', cursor: localCacheCount ? 'pointer' : 'not-allowed', fontWeight: 900 }}
-            >
-              Clear Local Cache
-            </button>
-          </div>
-        </div>
-
-        {stats?.storageDir && (
-          <div style={{ marginTop: '1rem', padding: '0.85rem 1rem', borderRadius: '8px', background: '#f8fafc', color: '#64748b', fontSize: '0.82rem', overflowWrap: 'anywhere' }}>
-            Storage path: {stats.storageDir}
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  return <section className="admin-ui-panel">
+    <AdminPageHeader title="Penyimpanan" description="Ringkasan file dan sesi yang disimpan backend.">
+      <Button type="button" variant="outline" onClick={loadStats} disabled={loading}>{loading ? 'Memuat…' : 'Refresh'}</Button>
+    </AdminPageHeader>
+    <AdminNotice notice={notice} />
+    <AdminNotice notice={error ? errorNotice(stats ? error + ' Ringkasan terakhir tetap tampil.' : error) : null} onAction={loadStats} busy={loading} />
+    <AdminNotice notice={localCacheCount === null ? errorNotice('Cache galeri lokal browser belum dapat diperiksa.') : null} />
+    <dl className="admin-ui-record-grid" aria-busy={loading}>
+      {numbers.map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}
+    </dl>
+    <ul className="admin-ui-list">
+      <li>
+        <div><h3>Sesi kedaluwarsa</h3><p>Menghapus sesi kedaluwarsa dan file terkait dari backend.</p></div>
+        <Button type="button" variant="outline" className="admin-ui-danger" onClick={handleCleanupExpired} disabled={cleanupLoading}>
+          {cleanupLoading ? 'Membersihkan…' : 'Bersihkan sesi kedaluwarsa'}
+        </Button>
+      </li>
+      <li>
+        <div><h3>Cache galeri browser ini</h3><p>{localCacheCount ?? "—"} salinan lokal. Ini bukan file galeri di backend.</p></div>
+        <Button type="button" variant="outline" className="admin-ui-danger" onClick={handleClearLocalCache} disabled={!localCacheCount}>
+          Bersihkan cache lokal
+        </Button>
+      </li>
+    </ul>
+  </section>;
 }
 
 function StatisticTab({ sessions }) {
@@ -2182,19 +1670,19 @@ function FrameSettingsTab() {
     return (
       <div style={{ background: 'white', padding: '2.5rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
         <div style={{ marginBottom: '2rem' }}>
-          <button
+          <Button
             onClick={() => setViewMode('list')}
             style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'transparent', border: 'none', color: '#40a3eb', fontWeight: 'bold', fontSize: '1.2rem', cursor: 'pointer', padding: 0, marginBottom: '0.5rem' }}
           >
             <span style={{ fontSize: '1.5rem' }}>←</span> Bingkai Bawaan (Default)
-          </button>
+          </Button>
           <p style={{ margin: 0, color: '#6c757d', fontSize: '0.9rem', marginLeft: '2rem' }}>Detail bingkai photobooth ukuran panjang ke samping</p>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2rem', marginBottom: '2rem' }}>
           <div>
             <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: '#495057', fontSize: '0.85rem' }}>Nama</label>
-            <input
+            <AdminInput
               type="text"
               defaultValue={editingFrame?.name || ''}
               placeholder="Masukkan Nama Bingkai"
@@ -2203,7 +1691,7 @@ function FrameSettingsTab() {
           </div>
           <div>
             <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: '#495057', fontSize: '0.85rem' }}>Kategori</label>
-            <select
+            <AdminNativeSelect
               defaultValue={editingFrame?.type || 'basic'}
               style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '1rem', background: '#f8f9fa' }}
             >
@@ -2211,7 +1699,7 @@ function FrameSettingsTab() {
               <option value="premium">Premium</option>
               <option value="special">Spesial</option>
               <option value="custom">Custom</option>
-            </select>
+            </AdminNativeSelect>
           </div>
         </div>
 
@@ -2226,18 +1714,18 @@ function FrameSettingsTab() {
               <p style={{ margin: '0 0 1rem 0', fontSize: '0.8rem', color: '#6c757d' }}>
                 Jika PNG Anda dirancang di Figma dengan posisi foto spesifik, tempelkan susunan JSON <code>slots</code> di bawah ini agar sistem dapat menyinkronkan posisinya secara otomatis!
               </p>
-              <textarea
+              <AdminTextarea
                 value={jsonText}
                 onChange={(e) => setJsonText(e.target.value)}
                 style={{ width: '100%', height: '200px', padding: '1rem', borderRadius: '6px', border: '1px solid #ced4da', fontFamily: 'monospace', fontSize: '0.85rem', background: '#1e1e1e', color: '#d4d4d4', resize: 'vertical' }}
               />
-              <button
+              <Button
                 onClick={handleSaveJson}
                 disabled={isUploading}
                 style={{ marginTop: '1rem', padding: '0.6rem 1.5rem', background: '#3b82f6', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.9rem' }}
               >
                 {isUploading ? 'Menyimpan...' : 'Simpan JSON Koordinat'}
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -2258,7 +1746,7 @@ function FrameSettingsTab() {
             {editingFrame?.id?.startsWith('custom_') && (
               <img src={editingFrame.url} alt="overlay" style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', objectFit: 'contain', opacity: 0.9 }} />
             )}
-            <input
+            <AdminInput
               type="file"
               accept="image/png"
               onChange={handleUploadFrame}
@@ -2271,15 +1759,15 @@ function FrameSettingsTab() {
           <div>
             <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: '#495057', fontSize: '0.85rem' }}>Tone Dasar</label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#f8f9fa', border: '1px solid #ced4da', borderRadius: '8px', padding: '0.5rem 0.8rem' }}>
-              <input type="color" defaultValue={editingFrame?.tone || '#ffffff'} style={{ border: 'none', width: '30px', height: '30px', padding: 0, background: 'transparent', cursor: 'pointer' }} />
-              <input type="text" defaultValue={editingFrame?.tone || '#ffffff'} style={{ border: 'none', background: 'transparent', outline: 'none', flex: 1, fontSize: '1rem', textTransform: 'uppercase' }} />
+              <AdminInput type="color" defaultValue={editingFrame?.tone || '#ffffff'} style={{ border: 'none', width: '30px', height: '30px', padding: 0, background: 'transparent', cursor: 'pointer' }} />
+              <AdminInput type="text" defaultValue={editingFrame?.tone || '#ffffff'} style={{ border: 'none', background: 'transparent', outline: 'none', flex: 1, fontSize: '1rem', textTransform: 'uppercase' }} />
             </div>
           </div>
           <div>
             <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 'bold', color: '#495057', fontSize: '0.85rem' }}>Aksen / Garis</label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#f8f9fa', border: '1px solid #ced4da', borderRadius: '8px', padding: '0.5rem 0.8rem' }}>
-              <input type="color" defaultValue={editingFrame?.accent || '#111827'} style={{ border: 'none', width: '30px', height: '30px', padding: 0, background: 'transparent', cursor: 'pointer' }} />
-              <input type="text" defaultValue={editingFrame?.accent || '#111827'} style={{ border: 'none', background: 'transparent', outline: 'none', flex: 1, fontSize: '1rem', textTransform: 'uppercase' }} />
+              <AdminInput type="color" defaultValue={editingFrame?.accent || '#111827'} style={{ border: 'none', width: '30px', height: '30px', padding: 0, background: 'transparent', cursor: 'pointer' }} />
+              <AdminInput type="text" defaultValue={editingFrame?.accent || '#111827'} style={{ border: 'none', background: 'transparent', outline: 'none', flex: 1, fontSize: '1rem', textTransform: 'uppercase' }} />
             </div>
           </div>
         </div>
@@ -2299,7 +1787,7 @@ function FrameSettingsTab() {
           </div>
           <div style={{ display: 'flex', gap: '1rem' }}>
             {editingFrame?.id?.startsWith('custom_') && (
-              <button
+              <Button
                 type="button"
                 onClick={async () => {
                   await handleToggleFrameDisabled(editingFrame);
@@ -2308,22 +1796,22 @@ function FrameSettingsTab() {
                 style={{ padding: '0.8rem 1.4rem', background: editingFrame.disabled ? '#dcfce7' : '#f1f5f9', color: editingFrame.disabled ? '#166534' : '#475569', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '1rem' }}
               >
                 {editingFrame.disabled ? 'Aktifkan' : 'Nonaktifkan'}
-              </button>
+              </Button>
             )}
             {editingFrame?.id?.startsWith('custom_') && (
-              <button
+              <Button
                 onClick={() => handleDeleteFrame(editingFrame)}
                 style={{ padding: '0.8rem 2rem', background: '#fee2e2', color: '#ef4444', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '1rem' }}
               >
                 Hapus
-              </button>
+              </Button>
             )}
-            <button
+            <Button
               onClick={() => setViewMode('list')}
               style={{ padding: '0.8rem 3rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '1rem', boxShadow: '0 4px 12px rgba(249, 115, 22, 0.3)' }}
             >
               Simpan Data
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -2360,12 +1848,12 @@ function FrameSettingsTab() {
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>
               </span>
             </div>
-            <button
+            <Button
               onClick={() => { setEditingFrame(null); setViewMode('form'); }}
               style={{ padding: '0.6rem 1.2rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', boxShadow: '0 4px 10px rgba(249, 115, 22, 0.3)' }}
             >
               + Custom Frame
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -2406,7 +1894,7 @@ function FrameSettingsTab() {
                       {frame.usageCount}x
                     </span>
                   )}
-                  <button
+                  <Button
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
@@ -2415,7 +1903,7 @@ function FrameSettingsTab() {
                     style={{ border: 'none', borderRadius: '8px', background: 'rgba(17,24,39,0.78)', color: 'white', fontSize: '0.62rem', fontWeight: 900, padding: '0.2rem 0.45rem', cursor: 'pointer' }}
                   >
                     {frame.disabled ? 'ON' : 'OFF'}
-                  </button>
+                  </Button>
                 </div>
               )}
               {frame.id?.startsWith('custom_') ? (
@@ -2868,7 +2356,7 @@ function FramePhotoComposerTab({ adminToken }) {
         </div>
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', padding: '0.7rem 1.5rem', background: '#40a3eb', color: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.95rem', boxShadow: '0 4px 12px rgba(249,115,22,0.3)' }}>
           {isUploading ? '⏳ Uploading...' : '+ Upload Frame PNG'}
-          <input type="file" accept="image/png" style={{ display: 'none' }} onChange={handleUploadNewFrame} disabled={isUploading} />
+          <AdminInput type="file" accept="image/png" style={{ display: 'none' }} onChange={handleUploadNewFrame} disabled={isUploading} />
         </label>
       </div>
 
@@ -2877,17 +2365,17 @@ function FramePhotoComposerTab({ adminToken }) {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem' }}>
           <div>
             <label style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.75rem', fontWeight: 'bold', color: '#6b7280' }}>Jumlah Foto User</label>
-            <select
+            <AdminNativeSelect
               value={frameMeta.photoCount}
               onChange={(event) => setFrameMeta(prev => ({ ...prev, photoCount: Number(event.target.value) }))}
               style={{ width: '100%', padding: '0.65rem', borderRadius: '8px', border: '1px solid #d1d5db', background: 'white', fontWeight: 'bold' }}
             >
               {[1, 3, 4, 6, 8].map(count => <option key={count} value={count}>{count} foto</option>)}
-            </select>
+            </AdminNativeSelect>
           </div>
           <div>
             <label style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.75rem', fontWeight: 'bold', color: '#6b7280' }}>Ukuran Output</label>
-            <select
+            <AdminNativeSelect
               value={frameMeta.paperSize}
               onChange={(event) => setFrameMeta(prev => ({ ...prev, paperSize: event.target.value }))}
               style={{ width: '100%', padding: '0.65rem', borderRadius: '8px', border: '1px solid #d1d5db', background: 'white', fontWeight: 'bold' }}
@@ -2897,11 +2385,11 @@ function FramePhotoComposerTab({ adminToken }) {
               <option value="3r">3R</option>
               <option value="4r">4R</option>
               <option value="5r">5R</option>
-            </select>
+            </AdminNativeSelect>
           </div>
           <div>
             <label style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.75rem', fontWeight: 'bold', color: '#6b7280' }}>Jumlah Strip di Kertas</label>
-            <input
+            <AdminInput
               type="number"
               min="1"
               max="4"
@@ -2948,17 +2436,17 @@ function FramePhotoComposerTab({ adminToken }) {
                   {(frame.templateType || 'strip').replace('_', ' ')} · {frame.photoCount || frame.layoutCount || frame.slots?.length || 0} foto · {Number(frame.usageCount || 0)}x dipakai
                 </div>
               </div>
-              <button
+              <Button
                 onClick={(e) => { e.stopPropagation(); handleToggleComposerFrameDisabled(frame); }}
                 title={frame.disabled ? 'Aktifkan frame' : 'Nonaktifkan frame'}
                 style={{ background: frame.disabled ? '#dcfce7' : '#f1f5f9', border: '1px solid #e5e7eb', color: frame.disabled ? '#166534' : '#475569', cursor: 'pointer', fontSize: '0.72rem', padding: '0.25rem 0.45rem', borderRadius: '8px', fontWeight: 900, flexShrink: 0 }}
               >
                 {frame.disabled ? 'ON' : 'OFF'}
-              </button>
-              <button
+              </Button>
+              <Button
                 onClick={(e) => { e.stopPropagation(); handleDeleteFrame(frame); }}
                 style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '1rem', padding: '0.2rem', flexShrink: 0 }}
-              >🗑️</button>
+              >🗑️</Button>
             </div>
           ))}
         </div>
@@ -2981,20 +2469,20 @@ function FramePhotoComposerTab({ adminToken }) {
                   <p style={{ margin: '0.2rem 0 0 0', color: '#6c757d', fontSize: '0.8rem' }}>Klik dan drag di atas kanvas untuk menandai area foto</p>
                 </div>
                 <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <button
+                  <Button
                     onClick={handleGeneratePreview}
                     disabled={slots.length === 0 || isGeneratingPreview}
                     style={{ padding: '0.5rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem', opacity: slots.length === 0 ? 0.5 : 1 }}
                   >
                     {isGeneratingPreview ? '⏳' : '👁 Preview'}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     onClick={handleSaveConfig}
                     disabled={slots.length === 0 || isSavingJson || currentFrameDraftValidation?.errors?.length > 0}
                     style={{ padding: '0.5rem 1rem', background: currentFrameDraftValidation?.errors?.length ? '#cbd5e1' : '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: currentFrameDraftValidation?.errors?.length ? 'not-allowed' : 'pointer', fontWeight: 'bold', fontSize: '0.85rem', opacity: slots.length === 0 ? 0.5 : 1 }}
                   >
                     {isSavingJson ? '⏳ Menyimpan...' : '💾 Simpan Config'}
-                  </button>
+                  </Button>
                 </div>
               </div>
 
@@ -3055,7 +2543,7 @@ function FramePhotoComposerTab({ adminToken }) {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 'bold', color: '#6b7280', marginBottom: '0.25rem' }}>Source Foto</label>
-                  <select
+                  <AdminNativeSelect
                     value={selectedSlot.source || `photo_${selectedSlotIdx + 1}`}
                     onChange={(e) => updateSelectedSlot('source', e.target.value)}
                     style={{ width: '100%', padding: '0.5rem 0.75rem', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '0.9rem', background: '#f9fafb', fontWeight: 'bold' }}
@@ -3063,7 +2551,7 @@ function FramePhotoComposerTab({ adminToken }) {
                     {Array.from({ length: Number(frameMeta.photoCount) || 1 }, (_, index) => (
                       <option key={index} value={`photo_${index + 1}`}>Foto {index + 1}</option>
                     ))}
-                  </select>
+                  </AdminNativeSelect>
                 </div>
                 {[
                   { label: 'X (pixel)', field: 'x' },
@@ -3075,7 +2563,7 @@ function FramePhotoComposerTab({ adminToken }) {
                 ].map(({ label, field }) => (
                   <div key={field}>
                     <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 'bold', color: '#6b7280', marginBottom: '0.25rem' }}>{label}</label>
-                    <input
+                    <AdminInput
                       type="number"
                       value={selectedSlot[field] || 0}
                       onChange={(e) => updateSelectedSlot(field, e.target.value)}
@@ -3083,12 +2571,12 @@ function FramePhotoComposerTab({ adminToken }) {
                     />
                   </div>
                 ))}
-                <button
+                <Button
                   onClick={deleteSelectedSlot}
                   style={{ marginTop: '0.5rem', padding: '0.6rem', background: '#fee2e2', color: '#ef4444', border: '1px solid #fca5a5', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}
                 >
                   🗑️ Hapus Slot Ini
-                </button>
+                </Button>
               </div>
             )}
 
@@ -3143,7 +2631,7 @@ function FramePhotoComposerTab({ adminToken }) {
 
 function TransactionTab({ adminToken }) {
   const [paymentLogs, setPaymentLogs] = useState([]);
-  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsLoading, setLogsLoading] = useState(true);
   const [logsError, setLogsError] = useState('');
   const [transactionPage, setTransactionPage] = useState(1);
   const [transactionPageSize, setTransactionPageSize] = useState(10);
@@ -3154,10 +2642,11 @@ function TransactionTab({ adminToken }) {
     setLogsLoading(true);
     setLogsError('');
     try {
-      const logs = await backendRequest('/api/admin/payment-logs', adminToken);
-      setPaymentLogs(Array.isArray(logs) ? logs : []);
+      const logs = await backendRequest('/api/admin/payment-logs?view=ledger', adminToken);
+      if (!Array.isArray(logs)) throw new Error('Data riwayat pembayaran tidak dapat dibaca.');
+      setPaymentLogs(logs);
     } catch (err) {
-      setLogsError(err.message);
+      setLogsError(adminErrorText(err, 'Riwayat pembayaran belum dapat dimuat.'));
     } finally {
       setLogsLoading(false);
     }
@@ -3169,38 +2658,16 @@ function TransactionTab({ adminToken }) {
 
   const filteredLogs = paymentLogs.filter(log => statusFilter === 'ALL' || (log.statusAfter || '').toLowerCase() === statusFilter.toLowerCase());
 
-  const paidPaymentIds = new Set();
-  const totalRevenue = filteredLogs.reduce((acc, log) => {
-    if ((log.statusAfter === 'paid' || log.statusAfter === 'success') && !paidPaymentIds.has(log.paymentId)) {
-      paidPaymentIds.add(log.paymentId);
-      return acc + Number(log.amount || 0);
-    }
-    return acc;
-  }, 0);
-  const transactionTotalPages = Math.max(1, Math.ceil(filteredLogs.length / transactionPageSize));
-  const transactionStartIndex = (transactionPage - 1) * transactionPageSize;
-  const paginatedPaymentLogs = filteredLogs.slice(transactionStartIndex, transactionStartIndex + transactionPageSize);
+  const transaction = localPageOf(filteredLogs, transactionPage, transactionPageSize);
+  const { rows:paginatedPaymentLogs } = transaction;
 
   useEffect(() => {
-    if (transactionPage > transactionTotalPages) {
-      setTransactionPage(transactionTotalPages);
-    }
-  }, [transactionPage, transactionTotalPages]);
-
-  const handleClear = () => {
-    if (window.confirm('Yakin ingin menghapus semua riwayat transaksi? Laporan ini tidak bisa dikembalikan.')) {
-      if (clearTransactions()) {
-        setPaymentLogs([]);
-      }
-    }
-  };
+    if (transactionPage !== transaction.page) setTransactionPage(transaction.page);
+  }, [transactionPage, transaction.page]);
 
   const exportPaymentLogsToXLS = () => {
-    if (paymentLogs.length === 0) {
-      alert('Tidak ada payment log untuk diekspor.');
-      return;
-    }
-    downloadSpreadsheet(`urbanmenphoto_payment_logs_${new Date().toISOString().split('T')[0]}.xls`, paymentLogs, [
+    if (!filteredLogs.length || logsLoading || logsError) return;
+    downloadSpreadsheet(`urbanmenphoto_payment_logs_${new Date().toISOString().split('T')[0]}.xls`, filteredLogs, [
       { key: 'paymentId', label: 'Payment ID' },
       { key: 'sessionId', label: 'Session ID' },
       { key: 'event', label: 'Event' },
@@ -3209,104 +2676,85 @@ function TransactionTab({ adminToken }) {
       { key: 'currency', label: 'Currency' },
       { key: 'statusBefore', label: 'Status Before', value: row => row.statusBefore || '' },
       { key: 'statusAfter', label: 'Status After' },
-      { key: 'ip', label: 'IP' },
-      { key: 'createdAt', label: 'Created At', value: row => formatDateTime(row.createdAt) },
+      { key: 'createdAt', label: 'Dicatat (WIB)', value: row => formatPaymentWib(row.createdAt) },
     ]);
   };
 
   return (
-    <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <h2 style={{ margin: 0, color: '#111' }}>Payment Logs</h2>
-          <p style={{ margin: 0, color: '#6c757d', fontSize: '0.9rem', marginTop: '0.2rem' }}>
-            Estimasi pendapatan berhasil: <span style={{ color: '#10B981', fontWeight: 'bold' }}>{formatCurrency(totalRevenue)}</span>
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <select
-            value={statusFilter}
+    <div className="admin-ui-panel">
+      <AdminPageHeader secondary title="Riwayat kejadian pembayaran" description="Log kejadian, bukan daftar penjualan. Lihat status terkini di menu Pembayaran.">
+        <Button type="button" variant="outline" onClick={exportPaymentLogsToXLS} disabled={logsLoading || Boolean(logsError) || !filteredLogs.length}>Export XLS</Button>
+      </AdminPageHeader>
+      <div className="admin-ui-data-toolbar admin-transaction-toolbar" role="group" aria-label="Filter riwayat transaksi">
+          <AdminNativeSelect
+            aria-label="Status transaksi" value={statusFilter}
             onChange={(e) => { setStatusFilter(e.target.value); setTransactionPage(1); }}
-            style={{ height: '42px', padding: '0 1rem', borderRadius: '8px', border: '1px solid #e9ecef', background: '#f8f9fa', fontSize: '0.9rem', color: '#111', fontWeight: 'bold', cursor: 'pointer', outline: 'none', boxSizing: 'border-box' }}
           >
             <option value="ALL">Semua Status</option>
-            <option value="paid">Paid</option>
-            <option value="pending">Pending</option>
-            <option value="failed">Failed</option>
-          </select>
-          <button onClick={loadPaymentLogs} style={{ height: '42px', padding: '0 1rem', background: '#f8f9fa', color: '#111', border: '1px solid #e9ecef', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', boxSizing: 'border-box' }}>
-            Refresh
-          </button>
-          <button onClick={exportPaymentLogsToXLS} style={{ height: '42px', padding: '0 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', boxSizing: 'border-box' }}>
-            ↓ Export XLS
-          </button>
-          <button onClick={handleClear} style={{ display: 'none', height: '42px', padding: '0 1rem', background: '#fee2e2', color: '#ef4444', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', boxSizing: 'border-box' }}>
-            Clear Logs
-          </button>
-        </div>
+            {adminPaymentStatuses.slice(1).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+          </AdminNativeSelect>
+          <Button type="button" variant="ghost" onClick={loadPaymentLogs} disabled={logsLoading}>Refresh</Button>
       </div>
 
-      {logsError && (
-        <div style={{ marginBottom: '1rem', padding: '0.8rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' }}>
-          {logsError}
-        </div>
-      )}
+      <AdminNotice notice={logsError ? errorNotice(paymentLogs.length ? logsError + ' Daftar terakhir tetap tampil.' : logsError) : null}
+        onAction={loadPaymentLogs} busy={logsLoading} />
 
       {logsLoading ? (
-        <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed #ced4da', borderRadius: '8px', color: '#6c757d' }}>
+        <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed var(--admin-control-stroke,#ced4da)', borderRadius: '8px', color: 'var(--admin-control-muted,#6c757d)' }}>
           Memuat payment log...
         </div>
-      ) : filteredLogs.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed #ced4da', borderRadius: '8px', color: '#6c757d' }}>
+      ) : logsError && filteredLogs.length === 0 ? null : filteredLogs.length === 0 ? (
+        <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed var(--admin-control-stroke,#ced4da)', borderRadius: '8px', color: 'var(--admin-control-muted,#6c757d)' }}>
           Belum ada payment log yang sesuai filter.
         </div>
       ) : (
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-            <thead>
-              <tr style={{ borderBottom: '2px solid #e9ecef', color: '#6c757d', fontSize: '0.9rem', textTransform: 'uppercase' }}>
-                <th style={{ padding: '1rem 0' }}>Payment ID</th>
-                <th style={{ padding: '1rem 0' }}>Waktu</th>
-                <th style={{ padding: '1rem 0' }}>Event</th>
-                <th style={{ padding: '1rem 0' }}>Provider</th>
-                <th style={{ padding: '1rem 0' }}>Amount</th>
-                <th style={{ padding: '1rem 0' }}>Status</th>
-                <th style={{ padding: '1rem 0' }}>IP</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paginatedPaymentLogs.map((log) => (
-                <tr key={log.id} style={{ borderBottom: '1px solid #f1f3f5' }}>
-                  <td style={{ padding: '1rem 0', fontFamily: 'monospace', color: '#111', fontSize: '0.85rem' }}>
-                    <div>{String(log.paymentId || '').slice(0, 18)}...</div>
-                    <div style={{ color: '#9ca3af', fontSize: '0.75rem', marginTop: '0.2rem' }}>{String(log.sessionId || '').slice(0, 18)}...</div>
-                  </td>
-                  <td style={{ padding: '1rem 0', color: '#495057', fontSize: '0.95rem' }}>
-                    {formatDateTime(log.createdAt)}
-                  </td>
-                  <td style={{ padding: '1rem 0', color: '#111', fontWeight: '700' }}>{log.event}</td>
-                  <td style={{ padding: '1rem 0', color: '#495057', fontSize: '0.95rem' }}>{log.provider}</td>
-                  <td style={{ padding: '1rem 0', color: '#111', fontWeight: 'bold' }}>{formatCurrency(log.amount)}</td>
-                  <td style={{ padding: '1rem 0' }}>
-                    <StatusBadge status={log.statusAfter} before={log.statusBefore} />
-                  </td>
-                  <td style={{ padding: '1rem 0', color: '#6c757d', fontSize: '0.85rem' }}>{log.ip || '-'}</td>
-                </tr>
+        <>
+        <div className="admin-table-scroll admin-ui-table" role="region" tabIndex={0} aria-label="Riwayat pembayaran">
+          <Table bare style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+            <TableHeader>
+              <TableRow style={{ borderBottom: '2px solid var(--admin-control-border,#e9ecef)', color: 'var(--admin-control-muted,#6c757d)', fontSize: '0.9rem', textTransform: 'uppercase' }}>
+                <AdminNumberHead />
+                <TableHead style={{ padding: '1rem 0' }}>Payment ID</TableHead>
+                <TableHead style={{ padding: '1rem 0' }}>Dicatat</TableHead>
+                <TableHead style={{ padding: '1rem 0' }}>Event</TableHead>
+                <TableHead style={{ padding: '1rem 0' }}>Provider</TableHead>
+                <TableHead style={{ padding: '1rem 0' }}>Nominal</TableHead>
+                <TableHead style={{ padding: '1rem 0' }}>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {paginatedPaymentLogs.map((log, index) => (
+                <TableRow key={log.id} style={{ borderBottom: '1px solid var(--admin-control-border,#f1f3f5)' }}>
+                  <AdminNumberCell index={index} slice={transaction} />
+                  <TableCell style={{ padding: '1rem 0', fontFamily: 'monospace', color: 'var(--admin-surface-fg,#111)', fontSize: '0.85rem' }}>
+                    <div>{String(log.paymentId || '')}</div>
+                    <div style={{ color: 'var(--admin-control-muted,#9ca3af)', fontSize: '0.75rem', marginTop: '0.2rem' }}>{String(log.sessionId || '')}</div>
+                  </TableCell>
+                  <TableCell style={{ padding: '1rem 0', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.95rem' }}>
+                    {formatPaymentWib(log.createdAt)}
+                  </TableCell>
+                  <TableCell style={{ padding: '1rem 0', color: 'var(--admin-surface-fg,#111)', fontWeight: '700' }}>{paymentEventLabel(log.event)}</TableCell>
+                  <TableCell style={{ padding: '1rem 0', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.95rem' }}>{log.provider}</TableCell>
+                  <TableCell style={{ padding: '1rem 0', color: 'var(--admin-surface-fg,#111)', fontWeight: 'bold' }}>{formatPaymentAmount(log.amount,log.currency)}</TableCell>
+                  <TableCell style={{ padding: '1rem 0' }}>
+                    <PaymentStatusBadge status={log.statusAfter} />
+                    {log.statusBefore && log.statusBefore !== log.statusAfter &&
+                      <small className="admin-payment-muted"> · dari {paymentStatus(log.statusBefore).label}</small>}
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
+        </div>
           <AdminPagination
-            page={transactionPage}
-            totalPages={transactionTotalPages}
-            pageSize={transactionPageSize}
-            total={filteredLogs.length}
+            {...transaction} rowCount={paginatedPaymentLogs.length} label="Halaman riwayat transaksi"
             onPageChange={setTransactionPage}
             onPageSizeChange={(size) => {
               setTransactionPageSize(size);
               setTransactionPage(1);
             }}
           />
-        </div>
+        </>
       )}
     </div>
   );
@@ -3359,13 +2807,12 @@ function MonitoringTab({ adminToken }) {
     acc[key] = (acc[key] || 0) + 1;
     return acc;
   }, {});
-  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
-  const startIndex = (page - 1) * pageSize;
-  const paginatedLogs = filteredLogs.slice(startIndex, startIndex + pageSize);
+  const logPage = localPageOf(filteredLogs, page, pageSize);
+  const { rows:paginatedLogs } = logPage;
 
   useEffect(() => {
-    if (page > totalPages) setPage(totalPages);
-  }, [page, totalPages]);
+    if (page !== logPage.page) setPage(logPage.page);
+  }, [page, logPage.page]);
 
   const categoryLabel = (value) => ({
     save_photo: 'Gagal Save Foto',
@@ -3382,9 +2829,9 @@ function MonitoringTab({ adminToken }) {
           <h2 style={{ margin: 0, color: '#111' }}>Monitoring Error</h2>
           <p style={{ margin: '0.25rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>Ringkasan error penting: save foto, print, WhatsApp, dan payment.</p>
         </div>
-        <button onClick={loadLogs} disabled={loading} style={{ padding: '0.65rem 1rem', background: '#f8f9fa', color: '#111827', border: '1px solid #e5e7eb', borderRadius: '8px', cursor: loading ? 'wait' : 'pointer', fontWeight: 'bold' }}>
+        <Button onClick={loadLogs} disabled={loading} style={{ padding: '0.65rem 1rem', background: '#f8f9fa', color: '#111827', border: '1px solid #e5e7eb', borderRadius: '8px', cursor: loading ? 'wait' : 'pointer', fontWeight: 'bold' }}>
           {loading ? 'Loading...' : 'Refresh'}
-        </button>
+        </Button>
       </div>
 
       {error && <div style={{ marginBottom: '1rem', padding: '0.85rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 800 }}>{error}</div>}
@@ -3399,15 +2846,15 @@ function MonitoringTab({ adminToken }) {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '220px minmax(180px, 1fr)', gap: '0.75rem', padding: '1rem', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e5e7eb', marginBottom: '1rem' }}>
-        <select value={category} onChange={event => { setCategory(event.target.value); setPage(1); }} style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px', background: 'white' }}>
+        <AdminNativeSelect value={category} onChange={event => { setCategory(event.target.value); setPage(1); }} style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px', background: 'white' }}>
           <option value="">Semua kategori</option>
           <option value="save_photo">Gagal Save Foto</option>
           <option value="print">Gagal Print</option>
           <option value="whatsapp">Gagal WhatsApp</option>
           <option value="payment">Gagal Payment</option>
           <option value="system">System</option>
-        </select>
-        <input value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} placeholder="Cari pesan, session, source..." style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
+        </AdminNativeSelect>
+        <AdminInput value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} placeholder="Cari pesan, session, source..." style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
       </div>
 
       {loading ? (
@@ -3441,10 +2888,7 @@ function MonitoringTab({ adminToken }) {
             })}
           </div>
           <AdminPagination
-            page={page}
-            totalPages={totalPages}
-            pageSize={pageSize}
-            total={filteredLogs.length}
+            {...logPage} rowCount={paginatedLogs.length} label="Halaman monitoring"
             onPageChange={setPage}
             onPageSizeChange={(size) => {
               setPageSize(size);
@@ -3457,139 +2901,70 @@ function MonitoringTab({ adminToken }) {
   );
 }
 
-function ReportExportTab({ adminToken, adminUser }) {
+function ReportExportTab({ adminToken, adminUser, finance }) {
   const [exportingKey, setExportingKey] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  const reports = [
-    {
-      key: 'sessions',
-      title: 'Customer Gallery / Session Logs',
-      description: 'Semua sesi customer, link gallery, media final, GIF, dan jumlah original snaps.',
-      endpoint: '/api/admin/sessions',
-      filename: `urbanmenphoto_sessions_${reportDateStamp()}.xls`,
-      columns: SESSION_EXPORT_COLUMNS,
+  // Operational lists use their own event times, not a current payment's date/status.
+  // Distinguish clearly and omit contacts, gallery links, event bodies and tracking fields.
+  const job=useRef(null);
+  useEffect(()=>()=>job.current?.abort(),[adminToken]);
+  const safe=(columns,keys)=>columns.filter(column=>keys.includes(column.key)).map(column=>({
+    ...column,value:row=>{
+      const value=column.key==='createdAt'?formatPaymentWib(row.createdAt):column.value?column.value(row):row[column.key];
+      return typeof value==='string' && /^[\s]*[-+=@]/.test(value)?"'"+value:value;
     },
-    {
-      key: 'transactions',
-      title: 'Transactions',
-      description: 'Rekap transaksi dari data payment utama.',
-      endpoint: '/api/admin/transactions',
-      filename: `urbanmenphoto_transactions_${reportDateStamp()}.xls`,
-      columns: TRANSACTION_EXPORT_COLUMNS,
-    },
-    {
-      key: 'payment_logs',
-      title: 'Payment Logs',
-      description: 'Riwayat event payment, perubahan status, IP, dan provider reference.',
-      endpoint: '/api/admin/payment-logs',
-      filename: `urbanmenphoto_payment_logs_${reportDateStamp()}.xls`,
-      columns: PAYMENT_LOG_EXPORT_COLUMNS,
-    },
-    {
-      key: 'messages',
-      title: 'Delivery Messages',
-      description: 'Log pengiriman link gallery via WhatsApp/email.',
-      endpoint: '/api/admin/messages',
-      filename: `urbanmenphoto_messages_${reportDateStamp()}.xls`,
-      columns: MESSAGE_EXPORT_COLUMNS,
-    },
-    {
-      key: 'audit',
-      title: 'Audit Activity',
-      description: 'Jejak aksi admin, customer session, dan webhook backend.',
-      endpoint: '/api/admin/audit-logs',
-      filename: `urbanmenphoto_audit_logs_${reportDateStamp()}.xls`,
-      columns: AUDIT_EXPORT_COLUMNS,
-      ownerOnly: true,
-    },
-  ].filter(report => !report.ownerOnly || adminUser?.role === 'owner');
-
+  }));
+  const reports=[
+    {key:'sessions',title:'Sesi & galeri',endpoint:'/api/admin/sessions',columns:safe(SESSION_EXPORT_COLUMNS,['id','shortCode','status','layoutId','frameId','createdAt'])},
+    {key:'events',title:'Kejadian pembayaran',endpoint:'/api/admin/payment-logs?view=ledger',columns:safe(PAYMENT_LOG_EXPORT_COLUMNS,['id','paymentId','sessionId','event','statusBefore','statusAfter','createdAt'])},
+    {key:'messages',title:'Riwayat pengiriman',endpoint:'/api/admin/messages',columns:safe(MESSAGE_EXPORT_COLUMNS,['id','sessionId','channel','status','createdAt'])},
+    {key:'audit',title:'Audit aktivitas',endpoint:'/api/admin/audit-logs',columns:safe(AUDIT_EXPORT_COLUMNS,['id','action','resource','success','createdAt']),ownerOnly:true},
+  ].filter(report=>!report.ownerOnly || adminUser?.role==='owner');
   const exportReport = async (report) => {
+    if(job.current)return;
+    const c=new AbortController();job.current=c;
     setExportingKey(report.key);
     setMessage('');
     setError('');
     try {
-      const rows = await fetchAllAdminRows(report.endpoint, adminToken);
+      const separator=report.endpoint.includes('?')?'&':'?';
+      const rows=await fetchCompleteReportRows((page,pageSize)=>backendRequest(report.endpoint+separator+'page='+page+'&pageSize='+pageSize,adminToken,{signal:c.signal,cache:'no-store'}),{signal:c.signal});
+      if(c.signal.aborted)return;
       if (!rows.length) {
         setMessage(`${report.title}: tidak ada data untuk diekspor.`);
         return;
       }
-      downloadSpreadsheet(report.filename, rows, report.columns);
-      setMessage(`${report.title}: ${rows.length} data berhasil diekspor.`);
+      downloadSpreadsheet('jiwalu-operasional_'+report.key+'_semua-periode_'+reportDateStamp()+'.xls', rows, report.columns);
+      setMessage(`${report.title}: unduhan ${rows.length} baris dimulai.`);
     } catch (err) {
-      setError(`${report.title}: ${err.message || 'Export gagal.'}`);
+      if(!c.signal.aborted)setError(adminErrorText(err, `${report.title}: file belum bisa disiapkan. Coba ekspor lagi.`));
     } finally {
-      setExportingKey('');
-    }
-  };
-
-  const exportEventBundle = async () => {
-    setExportingKey('bundle');
-    setMessage('');
-    setError('');
-    try {
-      const sessionRows = await fetchAllAdminRows('/api/admin/sessions', adminToken);
-      const transactionRows = await fetchAllAdminRows('/api/admin/transactions', adminToken);
-      const paymentLogRows = await fetchAllAdminRows('/api/admin/payment-logs', adminToken);
-      downloadSpreadsheet(`urbanmenphoto_sessions_${reportDateStamp()}.xls`, sessionRows, SESSION_EXPORT_COLUMNS);
-      downloadSpreadsheet(`urbanmenphoto_transactions_${reportDateStamp()}.xls`, transactionRows, TRANSACTION_EXPORT_COLUMNS);
-      downloadSpreadsheet(`urbanmenphoto_payment_logs_${reportDateStamp()}.xls`, paymentLogRows, PAYMENT_LOG_EXPORT_COLUMNS);
-      setMessage(`Bundle rekap event berhasil diekspor: ${sessionRows.length} sessions, ${transactionRows.length} transactions, ${paymentLogRows.length} payment logs.`);
-    } catch (err) {
-      setError(err.message || 'Export bundle gagal.');
-    } finally {
-      setExportingKey('');
+      job.current=null; if(!c.signal.aborted)setExportingKey('');
     }
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
-          <div>
-            <h2 style={{ margin: 0, color: '#111' }}>Export Report</h2>
-            <p style={{ margin: '0.25rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>Download XLS untuk rekap event, transaksi, gallery, dan audit.</p>
-          </div>
-          <button
-            type="button"
-            onClick={exportEventBundle}
-            disabled={Boolean(exportingKey)}
-            style={{ padding: '0.75rem 1.1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: exportingKey ? 'wait' : 'pointer', fontWeight: 'bold' }}
-          >
-            {exportingKey === 'bundle' ? 'Exporting...' : 'Export Bundle Event'}
-          </button>
-        </div>
+    <div className="grid min-w-0 gap-5">
+      <AdminPaymentReport {...finance} owner={adminUser?.role==='owner'} download={downloadReportHTML}/>
+      <details className="admin-ui-panel min-w-0">
+        <summary className="min-h-11 cursor-pointer text-base font-semibold">Ekspor operasional terpisah</summary>
+        <p>Semua periode. Filter pembayaran di atas tidak berlaku untuk daftar operasional ini. Kejadian status bukan transaksi tambahan.</p>
+        {(error || message) && <AdminNotice notice={error ? errorNotice(error) : infoNotice(message)} />}
 
-        {message && <div style={{ marginBottom: '1rem', padding: '0.85rem 1rem', borderRadius: '8px', background: '#dcfce7', color: '#166534', fontWeight: 800 }}>{message}</div>}
-        {error && <div style={{ marginBottom: '1rem', padding: '0.85rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 800 }}>{error}</div>}
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem' }}>
+        <ul className="admin-ui-list">
           {reports.map(report => (
-            <div key={report.key} style={{ border: '1px solid #e5e7eb', borderRadius: '8px', padding: '1.1rem', background: '#fff' }}>
-              <div style={{ minHeight: '90px' }}>
-                <h3 style={{ margin: '0 0 0.45rem', color: '#111827', fontSize: '1rem' }}>{report.title}</h3>
-                <p style={{ margin: 0, color: '#64748b', fontSize: '0.85rem', lineHeight: 1.45 }}>{report.description}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => exportReport(report)}
-                disabled={Boolean(exportingKey)}
-                style={{ width: '100%', marginTop: '1rem', padding: '0.75rem 1rem', borderRadius: '8px', border: 'none', background: '#40a3eb', color: 'white', cursor: exportingKey ? 'wait' : 'pointer', fontWeight: 900 }}
-              >
-                {exportingKey === report.key ? 'Exporting...' : 'Download XLS'}
-              </button>
-            </div>
+            <li key={report.key}>
+              <div><h3>{report.title}</h3></div>
+              <Button type="button" variant="outline" onClick={() => exportReport(report)}
+                disabled={Boolean(exportingKey)} aria-label={`Unduh semua periode: ${report.title}`}>
+                {exportingKey === report.key ? 'Mengekspor…' : 'Unduh semua periode'}
+              </Button>
+            </li>
           ))}
-        </div>
-
-        {adminUser?.role !== 'owner' && (
-          <div style={{ marginTop: '1.2rem', padding: '0.9rem 1rem', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e5e7eb', color: '#64748b', fontSize: '0.85rem', lineHeight: 1.5 }}>
-            Staff bisa export rekap operasional. Audit activity penuh, payment key, storage, dan admin users tetap khusus owner.
-          </div>
-        )}
-      </div>
+        </ul>
+      </details>
     </div>
   );
 }
@@ -3615,10 +2990,10 @@ const describeAuditAction = (action = '') => {
 
 const auditAreaStyle = (action = '') => {
   const area = String(action).split('.')[0];
-  if (area === 'admin') return { background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' };
-  if (area === 'customer') return { background: '#f0fdf4', color: '#166534', border: '1px solid #bbf7d0' };
-  if (area === 'webhook' || area === 'payment') return { background: '#fff7ed', color: '#c2410c', border: '1px solid #bae0f9' };
-  return { background: '#f3f4f6', color: '#374151', border: '1px solid #e5e7eb' };
+  if (area === 'admin') return { background: 'var(--admin-info-bg,#eff6ff)', color: 'var(--admin-info-text,#1d4ed8)', border: '1px solid var(--admin-info-line,#bfdbfe)' };
+  if (area === 'customer') return { background: 'var(--admin-success-bg,#f0fdf4)', color: 'var(--admin-success-text,#166534)', border: '1px solid var(--admin-success-line,#bbf7d0)' };
+  if (area === 'webhook' || area === 'payment') return { background: 'var(--admin-warning-bg,#fff7ed)', color: 'var(--admin-warning-text,#c2410c)', border: '1px solid var(--admin-warning-line,#bae0f9)' };
+  return { background: 'var(--admin-control-secondary,#f3f4f6)', color: 'var(--admin-surface-fg,#374151)', border: '1px solid var(--admin-control-border,#e5e7eb)' };
 };
 
 const formatAuditMetadataValue = (value) => {
@@ -3634,7 +3009,7 @@ const formatAuditMetadataValue = (value) => {
 function AuditMetadataDetails({ metadata }) {
   if (!metadata || typeof metadata !== 'object' || Object.keys(metadata).length === 0) {
     return (
-      <div style={{ padding: '0.8rem', borderRadius: '8px', background: '#f8fafc', color: '#64748b', fontSize: '0.78rem', lineHeight: 1.45 }}>
+      <div style={{ padding: '0.8rem', borderRadius: '8px', background: 'var(--admin-control-secondary,#f8fafc)', color: 'var(--admin-control-muted,#64748b)', fontSize: '0.78rem', lineHeight: 1.45 }}>
         Belum ada metadata detail untuk audit ini.
       </div>
     );
@@ -3650,8 +3025,8 @@ function AuditMetadataDetails({ metadata }) {
   return (
     <div style={{ display: 'grid', gap: '0.75rem' }}>
       {beforeAfterKeys.length > 0 && (
-        <div style={{ border: '1px solid #e5e7eb', borderRadius: '8px', overflow: 'hidden' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', background: '#f8fafc', color: '#64748b', fontSize: '0.72rem', fontWeight: 900, textTransform: 'uppercase' }}>
+        <div style={{ border: '1px solid var(--admin-control-border,#e5e7eb)', borderRadius: '8px', overflow: 'hidden' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', background: 'var(--admin-control-secondary,#f8fafc)', color: 'var(--admin-control-muted,#64748b)', fontSize: '0.72rem', fontWeight: 900, textTransform: 'uppercase' }}>
             <div style={{ padding: '0.55rem' }}>Field</div>
             <div style={{ padding: '0.55rem' }}>Before</div>
             <div style={{ padding: '0.55rem' }}>After</div>
@@ -3661,10 +3036,10 @@ function AuditMetadataDetails({ metadata }) {
             const afterValue = formatAuditMetadataValue(after?.[key]);
             const changed = beforeValue !== afterValue;
             return (
-              <div key={key} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', borderTop: '1px solid #f1f5f9', background: changed ? '#fff7ed' : 'white', fontSize: '0.75rem' }}>
-                <div style={{ padding: '0.55rem', color: '#475569', fontWeight: 900 }}>{key}</div>
-                <div style={{ padding: '0.55rem', color: '#64748b', overflowWrap: 'anywhere' }}>{beforeValue}</div>
-                <div style={{ padding: '0.55rem', color: changed ? '#c2410c' : '#64748b', fontWeight: changed ? 900 : 700, overflowWrap: 'anywhere' }}>{afterValue}</div>
+              <div key={key} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', borderTop: '1px solid var(--admin-control-border,#f1f5f9)', background: changed ? 'var(--admin-warning-bg,#fff7ed)' : 'var(--admin-surface-bg,white)', fontSize: '0.75rem' }}>
+                <div style={{ padding: '0.55rem', color: 'var(--admin-control-muted,#475569)', fontWeight: 900 }}>{key}</div>
+                <div style={{ padding: '0.55rem', color: 'var(--admin-control-muted,#64748b)', overflowWrap: 'anywhere' }}>{beforeValue}</div>
+                <div style={{ padding: '0.55rem', color: changed ? 'var(--admin-warning-text,#c2410c)' : 'var(--admin-control-muted,#64748b)', fontWeight: changed ? 900 : 700, overflowWrap: 'anywhere' }}>{afterValue}</div>
               </div>
             );
           })}
@@ -3672,19 +3047,19 @@ function AuditMetadataDetails({ metadata }) {
       )}
 
       {groupedEntries.map(([groupKey, groupValue]) => (
-        <div key={groupKey} style={{ border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.75rem', background: '#fff' }}>
-          <div style={{ color: '#64748b', fontSize: '0.72rem', fontWeight: 900, textTransform: 'uppercase', marginBottom: '0.45rem' }}>{groupKey}</div>
+        <div key={groupKey} style={{ border: '1px solid var(--admin-control-border,#e5e7eb)', borderRadius: '8px', padding: '0.75rem', background: 'var(--admin-surface-bg,#fff)' }}>
+          <div style={{ color: 'var(--admin-control-muted,#64748b)', fontSize: '0.72rem', fontWeight: 900, textTransform: 'uppercase', marginBottom: '0.45rem' }}>{groupKey}</div>
           {groupValue && typeof groupValue === 'object' && !Array.isArray(groupValue) ? (
             <div style={{ display: 'grid', gap: '0.35rem' }}>
               {Object.entries(groupValue).map(([key, value]) => (
                 <div key={key} style={{ display: 'grid', gridTemplateColumns: '110px minmax(0, 1fr)', gap: '0.5rem', fontSize: '0.76rem' }}>
-                  <div style={{ color: '#94a3b8', fontWeight: 900 }}>{key}</div>
-                  <div style={{ color: '#111827', fontWeight: 750, overflowWrap: 'anywhere' }}>{formatAuditMetadataValue(value)}</div>
+                  <div style={{ color: 'var(--admin-control-muted,#94a3b8)', fontWeight: 900 }}>{key}</div>
+                  <div style={{ color: 'var(--admin-surface-fg,#111827)', fontWeight: 750, overflowWrap: 'anywhere' }}>{formatAuditMetadataValue(value)}</div>
                 </div>
               ))}
             </div>
           ) : (
-            <div style={{ color: '#111827', fontWeight: 800, fontSize: '0.78rem', overflowWrap: 'anywhere' }}>{formatAuditMetadataValue(groupValue)}</div>
+            <div style={{ color: 'var(--admin-surface-fg,#111827)', fontWeight: 800, fontSize: '0.78rem', overflowWrap: 'anywhere' }}>{formatAuditMetadataValue(groupValue)}</div>
           )}
         </div>
       ))}
@@ -3707,7 +3082,11 @@ function AuditActivityTab({ adminToken }) {
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
+  const [actorError, setActorError] = useState(false);
+  const [exportNotice, setExportNotice] = useState(null);
+  const readAudit = useRef(0);
   const [auditPage, setAuditPage] = useState(1);
+  const [dateResetRevision, setDateResetRevision] = useState(0);
   const [auditPageSize, setAuditPageSize] = useState(10);
 
   const actorMap = adminUsers.reduce((acc, user) => {
@@ -3717,26 +3096,32 @@ function AuditActivityTab({ adminToken }) {
 
   const loadAuditLogs = async () => {
     if (!adminToken) return;
+    const read = ++readAudit.current;
     setLoading(true);
     setError('');
+    setActorError(false);
     try {
       const rows = await fetchAllAdminRows('/api/admin/audit-logs', adminToken);
+      if (rows.some(row => !row || typeof row.action !== 'string')) throw new Error('Invalid audit list.');
+      if (read !== readAudit.current) return;
       setLogs(rows);
       try {
         const users = await backendRequest('/api/admin/users', adminToken);
-        setAdminUsers(Array.isArray(users) ? users : []);
+        if (!Array.isArray(users) || users.some(user => !user?.id)) throw new Error('Invalid actor list.');
+        if (read === readAudit.current) setAdminUsers(users);
       } catch {
-        setAdminUsers([]);
+        if (read === readAudit.current) setActorError(true);
       }
     } catch (err) {
-      setError(err.message || 'Gagal memuat audit logs.');
+      if (read === readAudit.current) setError(adminErrorText(err, 'Daftar audit belum dapat dimuat.'));
     } finally {
-      setLoading(false);
+      if (read === readAudit.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadAuditLogs();
+    void loadAuditLogs();
+    return () => { readAudit.current += 1; };
   }, [adminToken]);
 
   const actionOptions = Array.from(new Set(logs.map(log => log.action).filter(Boolean))).sort();
@@ -3744,8 +3129,8 @@ function AuditActivityTab({ adminToken }) {
 
   const filteredLogs = logs.filter((log) => {
     const createdDate = log.createdAt ? new Date(log.createdAt) : null;
-    if (filters.dateFrom && createdDate && createdDate < new Date(`${filters.dateFrom}T00:00:00`)) return false;
-    if (filters.dateTo && createdDate && createdDate > new Date(`${filters.dateTo}T23:59:59`)) return false;
+    if (filters.dateFrom && createdDate && createdDate < new Date(dateAtJakartaBoundary(filters.dateFrom))) return false;
+    if (filters.dateTo && createdDate && createdDate > new Date(dateAtJakartaBoundary(filters.dateTo,true))) return false;
     if (filters.actor) {
       const actorValue = log.actorId || 'system';
       if (actorValue !== filters.actor) return false;
@@ -3777,15 +3162,12 @@ function AuditActivityTab({ adminToken }) {
     acc.areas[area] = (acc.areas[area] || 0) + 1;
     return acc;
   }, { total: 0, success: 0, failed: 0, areas: {} });
-  const auditTotalPages = Math.max(1, Math.ceil(filteredLogs.length / auditPageSize));
-  const auditStartIndex = (auditPage - 1) * auditPageSize;
-  const paginatedLogs = filteredLogs.slice(auditStartIndex, auditStartIndex + auditPageSize);
+  const audit = localPageOf(filteredLogs, auditPage, auditPageSize);
+  const { rows:paginatedLogs } = audit;
 
   useEffect(() => {
-    if (auditPage > auditTotalPages) {
-      setAuditPage(auditTotalPages);
-    }
-  }, [auditPage, auditTotalPages]);
+    if (auditPage !== audit.page) setAuditPage(audit.page);
+  }, [auditPage, audit.page]);
 
   const handleFilterChange = (key, value) => {
     setFilters(prev => ({ ...prev, [key]: value }));
@@ -3794,15 +3176,16 @@ function AuditActivityTab({ adminToken }) {
 
   const resetFilters = () => {
     setFilters({ dateFrom: '', dateTo: '', actor: '', action: '', success: '', query: '' });
+    setDateResetRevision(value => value + 1);
     setAuditPage(1);
   };
 
   const exportFiltered = async () => {
     setExporting(true);
-    setError('');
+    setExportNotice(null);
     try {
       if (!filteredLogs.length) {
-        setError('Tidak ada audit log untuk diekspor.');
+        setExportNotice(infoNotice('Tidak ada catatan audit untuk diekspor.'));
         return;
       }
       downloadSpreadsheet(`urbanmenphoto_audit_filtered_${reportDateStamp()}.xls`, filteredLogs, [
@@ -3811,6 +3194,8 @@ function AuditActivityTab({ adminToken }) {
         { key: 'actorRole', label: 'Actor Role', value: row => actorMap[row.actorId]?.role || (row.actorId ? '-' : 'system/customer') },
         { key: 'description', label: 'Readable Detail', value: row => describeAuditAction(row.action) },
       ]);
+    } catch {
+      setExportNotice(errorNotice('File catatan audit belum bisa disiapkan. Coba ekspor lagi.'));
     } finally {
       setExporting(false);
     }
@@ -3819,10 +3204,7 @@ function AuditActivityTab({ adminToken }) {
   const selectedActor = selectedLog ? actorMap[selectedLog.actorId] : null;
   const auditPaginationControls = filteredLogs.length > 0 && (
     <AdminPagination
-      page={auditPage}
-      totalPages={auditTotalPages}
-      pageSize={auditPageSize}
-      total={filteredLogs.length}
+      {...audit} rowCount={paginatedLogs.length} label="Halaman audit"
       onPageChange={setAuditPage}
       onPageSizeChange={(size) => {
         setAuditPageSize(size);
@@ -3833,110 +3215,103 @@ function AuditActivityTab({ adminToken }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
-          <div>
-            <h2 style={{ margin: 0, color: '#111' }}>Audit Activity</h2>
-            <p style={{ margin: '0.25rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>Filter jejak aktivitas admin/operator, customer, dan backend event.</p>
-          </div>
-          <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <button onClick={loadAuditLogs} disabled={loading} style={{ padding: '0.65rem 1rem', background: '#f8f9fa', color: '#111827', border: '1px solid #e5e7eb', borderRadius: '8px', cursor: loading ? 'wait' : 'pointer', fontWeight: 'bold' }}>
-              {loading ? 'Loading...' : 'Refresh'}
-            </button>
-            <button onClick={exportFiltered} disabled={exporting || loading} style={{ padding: '0.65rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: exporting ? 'wait' : 'pointer', fontWeight: 'bold' }}>
-              {exporting ? 'Exporting...' : 'Export Filtered XLS'}
-            </button>
-          </div>
-        </div>
+      <div className="admin-ui-panel">
+        <AdminPageHeader title="Audit" description="Aktivitas Admin, pelanggan, dan backend.">
+          <Button type="button" variant="ghost" onClick={loadAuditLogs} disabled={loading}>Refresh</Button>
+          <Button type="button" variant="outline" onClick={exportFiltered} disabled={exporting || loading || Boolean(error) || filteredLogs.length === 0}>
+            {exporting ? 'Exporting…' : 'Export Filtered XLS'}
+          </Button>
+        </AdminPageHeader>
+        <AdminNotice notice={error ? errorNotice(logs.length ? error + ' Daftar terakhir tetap tampil.' : error) : actorError
+          ? errorNotice('Nama pelaku audit belum tersedia. Catatan tetap ditampilkan dengan ID pelaku.') : null}
+          onAction={loadAuditLogs} busy={loading} />
+        <AdminNotice notice={exportNotice} />
+        <dl className="admin-ui-inline-counts">
+          {[
+            ['Cocok dengan filter', totals.total], ['Berhasil', totals.success], ['Gagal', totals.failed],
+          ].map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{loading || error ? '—' : value}</dd></div>)}
+        </dl>
 
-        {error && <div style={{ marginBottom: '1rem', padding: '0.85rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 800 }}>{error}</div>}
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.8rem', marginBottom: '1rem' }}>
-          <div style={{ padding: '1rem', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e5e7eb' }}>
-            <div style={{ color: '#64748b', fontSize: '0.78rem', fontWeight: 900 }}>Total Filtered</div>
-            <div style={{ fontSize: '1.7rem', fontWeight: 900 }}>{totals.total}</div>
-          </div>
-          <div style={{ padding: '1rem', borderRadius: '8px', background: '#f0fdf4', border: '1px solid #bbf7d0' }}>
-            <div style={{ color: '#166534', fontSize: '0.78rem', fontWeight: 900 }}>Success</div>
-            <div style={{ fontSize: '1.7rem', fontWeight: 900 }}>{totals.success}</div>
-          </div>
-          <div style={{ padding: '1rem', borderRadius: '8px', background: '#fef2f2', border: '1px solid #fecaca' }}>
-            <div style={{ color: '#991b1b', fontSize: '0.78rem', fontWeight: 900 }}>Failed</div>
-            <div style={{ fontSize: '1.7rem', fontWeight: 900 }}>{totals.failed}</div>
-          </div>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.75rem', padding: '1rem', borderRadius: '8px', background: '#f8fafc', border: '1px solid #e5e7eb', marginBottom: '1rem' }}>
-          <input type="date" value={filters.dateFrom} onChange={event => handleFilterChange('dateFrom', event.target.value)} style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
-          <input type="date" value={filters.dateTo} onChange={event => handleFilterChange('dateTo', event.target.value)} style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
-          <select value={filters.actor} onChange={event => handleFilterChange('actor', event.target.value)} style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px', background: 'white' }}>
+        <div className="admin-ui-audit-toolbar">
+          <label className="admin-ui-audit-date-label"><span>Mulai (WIB)</span>
+            <AdminDateField key={"start-"+dateResetRevision} aria-label="Audit mulai tanggal" value={filters.dateFrom} onChange={value => handleFilterChange('dateFrom', value)} />
+          </label>
+          <label className="admin-ui-audit-date-label"><span>Sampai (WIB)</span>
+            <AdminDateField key={"end-"+dateResetRevision} aria-label="Audit sampai tanggal" value={filters.dateTo} onChange={value => handleFilterChange('dateTo', value)} />
+          </label>
+          <AdminNativeSelect aria-label="Pelaku audit" value={filters.actor} onChange={event => handleFilterChange('actor', event.target.value)} style={{ padding: '0.7rem 0.8rem', border: '1px solid var(--admin-control-stroke,#d1d5db)', borderRadius: '8px', background: 'var(--admin-input-bg,white)' }}>
             <option value="">Semua admin/operator</option>
             {actorOptions.map(actorId => {
               const user = actorMap[actorId];
               return <option key={actorId} value={actorId}>{actorId === 'system' ? 'System / customer' : `${user?.email || actorId} (${user?.role || 'admin'})`}</option>;
             })}
-          </select>
-          <select value={filters.action} onChange={event => handleFilterChange('action', event.target.value)} style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px', background: 'white' }}>
+          </AdminNativeSelect>
+          <AdminNativeSelect aria-label="Jenis aktivitas" value={filters.action} onChange={event => handleFilterChange('action', event.target.value)} style={{ padding: '0.7rem 0.8rem', border: '1px solid var(--admin-control-stroke,#d1d5db)', borderRadius: '8px', background: 'var(--admin-input-bg,white)' }}>
             <option value="">Semua event/action</option>
             {actionOptions.map(action => <option key={action} value={action}>{action}</option>)}
-          </select>
-          <select value={filters.success} onChange={event => handleFilterChange('success', event.target.value)} style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px', background: 'white' }}>
+          </AdminNativeSelect>
+          <AdminNativeSelect aria-label="Status aktivitas" value={filters.success} onChange={event => handleFilterChange('success', event.target.value)} style={{ padding: '0.7rem 0.8rem', border: '1px solid var(--admin-control-stroke,#d1d5db)', borderRadius: '8px', background: 'var(--admin-input-bg,white)' }}>
             <option value="">Semua status</option>
             <option value="true">Success</option>
             <option value="false">Failed</option>
-          </select>
-          <input value={filters.query} onChange={event => handleFilterChange('query', event.target.value)} placeholder="Cari resource, IP, email..." style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
-          <button type="button" onClick={resetFilters} style={{ padding: '0.7rem 0.8rem', border: '1px solid #d1d5db', borderRadius: '8px', background: 'white', color: '#111827', cursor: 'pointer', fontWeight: 900 }}>
+          </AdminNativeSelect>
+          <AdminInput aria-label="Cari audit" value={filters.query} onChange={event => handleFilterChange('query', event.target.value)} placeholder="Cari resource, IP, email..." style={{ padding: '0.7rem 0.8rem', border: '1px solid var(--admin-control-stroke,#d1d5db)', borderRadius: '8px' }} />
+          <Button type="button" onClick={resetFilters} style={{ padding: '0.7rem 0.8rem', border: '1px solid var(--admin-control-stroke,#d1d5db)', borderRadius: '8px', background: 'var(--admin-surface-bg,white)', color: 'var(--admin-surface-fg,#111827)', cursor: 'pointer', fontWeight: 900 }}>
             Reset Filter
-          </button>
+          </Button>
         </div>
 
         {loading ? (
-          <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed #ced4da', borderRadius: '8px', color: '#6c757d' }}>Memuat audit logs...</div>
-        ) : filteredLogs.length === 0 ? (
-          <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed #ced4da', borderRadius: '8px', color: '#6c757d' }}>Tidak ada audit log yang cocok dengan filter.</div>
+          <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed var(--admin-control-stroke,#ced4da)', borderRadius: '8px', color: 'var(--admin-control-muted,#6c757d)' }}>Memuat audit logs...</div>
+        ) : error ? null : filteredLogs.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed var(--admin-control-stroke,#ced4da)', borderRadius: '8px', color: 'var(--admin-control-muted,#6c757d)' }}>Tidak ada audit log yang cocok dengan filter.</div>
         ) : (
           <>
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 360px', gap: '1rem', alignItems: 'start' }}>
-              <div style={{ display: 'grid', gap: '0.65rem' }}>
-                {paginatedLogs.map(log => {
+            <div className="admin-audit-layout admin-ui-audit" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 360px', gap: '1rem', alignItems: 'start' }}>
+              <div className="admin-ui-audit-rows">
+                {paginatedLogs.map((log, index) => {
                   const actor = actorMap[log.actorId];
                   const isSelected = selectedLog?.id === log.id;
                   return (
-                    <button
+                    <Button
                       key={log.id}
                       type="button"
+                      aria-pressed={isSelected}
+                      variant="ghost"
+                      className="admin-audit-row h-auto whitespace-normal"
                       onClick={() => setSelectedLog(log)}
-                      style={{ width: '100%', textAlign: 'left', display: 'grid', gridTemplateColumns: '150px minmax(0, 1fr) 96px', gap: '1rem', alignItems: 'center', padding: '0.95rem', borderRadius: '8px', border: isSelected ? '2px solid #40a3eb' : '1px solid #e5e7eb', background: isSelected ? '#fff7ed' : 'white', cursor: 'pointer' }}
                     >
                       <div>
-                        <div style={{ color: '#111827', fontWeight: 900 }}>{formatDateTime(log.createdAt)}</div>
-                        <div style={{ color: '#94a3b8', fontSize: '0.74rem', fontWeight: 800, marginTop: '0.2rem' }}>{log.ip || '-'}</div>
+                        <div className="admin-audit-stamp">
+                          <AdminNumberStamp index={index} slice={audit} />
+                          <span style={{ color: 'var(--admin-surface-fg,#111827)', fontWeight: 900 }}>{formatDateTime(log.createdAt)}</span>
+                        </div>
+                        <div style={{ color: 'var(--admin-control-muted,#94a3b8)', fontSize: '0.74rem', fontWeight: 800, marginTop: '0.2rem' }}>{log.ip || '-'}</div>
                       </div>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginBottom: '0.35rem' }}>
                           <span style={{ padding: '0.2rem 0.5rem', borderRadius: '8px', fontSize: '0.72rem', fontWeight: 900, ...auditAreaStyle(log.action) }}>{String(log.action || 'system').split('.')[0]}</span>
-                          <span style={{ color: '#111827', fontWeight: 900 }}>{log.action}</span>
+                          <span style={{ color: 'var(--admin-surface-fg,#111827)', fontWeight: 900 }}>{log.action}</span>
                         </div>
-                        <div style={{ color: '#475569', fontSize: '0.86rem', fontWeight: 700, overflowWrap: 'anywhere' }}>{describeAuditAction(log.action)}</div>
-                        <div style={{ color: '#94a3b8', fontSize: '0.78rem', marginTop: '0.25rem', overflowWrap: 'anywhere' }}>
+                        <div style={{ color: 'var(--admin-control-muted,#475569)', fontSize: '0.86rem', fontWeight: 700, overflowWrap: 'anywhere' }}>{describeAuditAction(log.action)}</div>
+                        <div style={{ color: 'var(--admin-control-muted,#94a3b8)', fontSize: '0.78rem', marginTop: '0.25rem', overflowWrap: 'anywhere' }}>
                           {actor?.email || log.actorId || 'System / customer'} · {log.resource || '-'}
                         </div>
                       </div>
                       <StatusBadge status={log.success ? 'success' : 'failed'} />
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
 
-              <aside style={{ position: 'sticky', top: 0, border: '1px solid #e5e7eb', borderRadius: '8px', background: '#fff', padding: '1rem' }}>
+              <aside style={{ position: 'sticky', top: 0, border: '1px solid var(--admin-control-border,#e5e7eb)', borderRadius: '8px', background: 'var(--admin-surface-bg,#fff)', padding: '1rem' }}>
                 {!selectedLog ? (
-                  <div style={{ color: '#64748b', textAlign: 'center', padding: '2rem 1rem', fontWeight: 800 }}>Pilih audit log untuk melihat detail.</div>
+                  <div style={{ color: 'var(--admin-control-muted,#64748b)', textAlign: 'center', padding: '2rem 1rem', fontWeight: 800 }}>Pilih audit log untuk melihat detail.</div>
                 ) : (
                   <div style={{ display: 'grid', gap: '0.85rem' }}>
                     <div>
-                      <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 900, textTransform: 'uppercase' }}>Detail Perubahan</div>
-                      <h3 style={{ margin: '0.3rem 0 0', color: '#111827', lineHeight: 1.25 }}>{describeAuditAction(selectedLog.action)}</h3>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--admin-control-muted,#64748b)', fontWeight: 900, textTransform: 'uppercase' }}>Detail Perubahan</div>
+                      <h3 style={{ margin: '0.3rem 0 0', color: 'var(--admin-surface-fg,#111827)', lineHeight: 1.25 }}>{describeAuditAction(selectedLog.action)}</h3>
                     </div>
                     {[
                       ['Event / Action', selectedLog.action],
@@ -3948,17 +3323,17 @@ function AuditActivityTab({ adminToken }) {
                       ['Waktu', formatDateTime(selectedLog.createdAt)],
                       ['Audit ID', selectedLog.id],
                     ].map(([label, value]) => (
-                      <div key={label} style={{ borderTop: '1px solid #f1f5f9', paddingTop: '0.65rem' }}>
-                        <div style={{ color: '#94a3b8', fontSize: '0.74rem', fontWeight: 900, textTransform: 'uppercase', marginBottom: '0.25rem' }}>{label}</div>
-                        <div style={{ color: '#111827', fontWeight: 800, overflowWrap: 'anywhere' }}>{value}</div>
+                      <div key={label} style={{ borderTop: '1px solid var(--admin-control-border,#f1f5f9)', paddingTop: '0.65rem' }}>
+                        <div style={{ color: 'var(--admin-control-muted,#94a3b8)', fontSize: '0.74rem', fontWeight: 900, textTransform: 'uppercase', marginBottom: '0.25rem' }}>{label}</div>
+                        <div style={{ color: 'var(--admin-surface-fg,#111827)', fontWeight: 800, overflowWrap: 'anywhere' }}>{value}</div>
                       </div>
                     ))}
-                    <div style={{ borderTop: '1px solid #f1f5f9', paddingTop: '0.65rem' }}>
-                      <div style={{ color: '#94a3b8', fontSize: '0.74rem', fontWeight: 900, textTransform: 'uppercase', marginBottom: '0.25rem' }}>User Agent</div>
-                      <div style={{ color: '#475569', fontSize: '0.78rem', lineHeight: 1.45, overflowWrap: 'anywhere' }}>{selectedLog.userAgent || '-'}</div>
+                    <div style={{ borderTop: '1px solid var(--admin-control-border,#f1f5f9)', paddingTop: '0.65rem' }}>
+                      <div style={{ color: 'var(--admin-control-muted,#94a3b8)', fontSize: '0.74rem', fontWeight: 900, textTransform: 'uppercase', marginBottom: '0.25rem' }}>User Agent</div>
+                      <div style={{ color: 'var(--admin-control-muted,#475569)', fontSize: '0.78rem', lineHeight: 1.45, overflowWrap: 'anywhere' }}>{selectedLog.userAgent || '-'}</div>
                     </div>
-                    <div style={{ borderTop: '1px solid #f1f5f9', paddingTop: '0.65rem' }}>
-                      <div style={{ color: '#94a3b8', fontSize: '0.74rem', fontWeight: 900, textTransform: 'uppercase', marginBottom: '0.5rem' }}>Metadata / Field Changes</div>
+                    <div style={{ borderTop: '1px solid var(--admin-control-border,#f1f5f9)', paddingTop: '0.65rem' }}>
+                      <div style={{ color: 'var(--admin-control-muted,#94a3b8)', fontSize: '0.74rem', fontWeight: 900, textTransform: 'uppercase', marginBottom: '0.5rem' }}>Metadata / Field Changes</div>
                       <AuditMetadataDetails metadata={selectedLog.metadata} />
                     </div>
                   </div>
@@ -3973,71 +3348,106 @@ function AuditActivityTab({ adminToken }) {
   );
 }
 
-function BackendListTab({ title, description, endpoint, adminToken, columns }) {
-  const [rows, setRows] = useState([]);
-  const [pagination, setPagination] = useState({ total: 0, page: 1, pageSize: 25, totalPages: 0 });
+function BackendListTab({ title, description, endpoint, adminToken, columns, fixedPageSize, statusOptions, renderTable, downloadColumns, secondary = false }) {
+  const [dataset, setDataset] = useState(null);
   const [query, setQuery] = useState('');
   const [filterValue, setFilterValue] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
-  const filterKey = endpoint.includes('payments')
-    ? 'status'
-    : endpoint.includes('messages')
-      ? 'channel'
-      : endpoint.includes('audit-logs')
-        ? 'action'
-        : 'status';
+  const [exportError, setExportError] = useState(null);
+  const request = useRef(null);
+  const retrySpec = useRef(null);
+  const tableRegion = useRef(null);
+  const defaultSize = fixedPageSize ?? 25;
+  const rows = dataset?.rows ?? [];
+  const filterKey = endpoint.includes('payments') ? 'status' : endpoint.includes('messages') ? 'channel' : 'status';
 
-  const loadRows = async (nextPage = pagination.page) => {
+  const pageSpec = (page, size = dataset?.pageSize ?? defaultSize, filters = dataset?.filters) => ({
+    page, size:fixedPageSize ?? size, filters: filters ?? { query:'', value:'' },
+  });
+
+  const loadRows = async (spec) => {
     if (!adminToken) return;
+    const key = JSON.stringify(spec);
+    if (request.current?.key === key) return;
+    request.current?.controller.abort();
+    const task = { key, controller:new AbortController() };
+    request.current = task;
+    retrySpec.current = spec;
     setLoading(true);
     setError('');
-    try {
-      const params = new URLSearchParams({
-        page: String(nextPage),
-        pageSize: String(pagination.pageSize),
-      });
-      if (query.trim()) params.set('q', query.trim());
-      if (filterValue.trim()) params.set(filterKey, filterValue.trim());
-      const data = await backendRequest(`${endpoint}?${params.toString()}`, adminToken);
-      if (Array.isArray(data)) {
-        setRows(data);
-        setPagination(prev => ({ ...prev, total: data.length, page: 1, totalPages: 1 }));
-      } else {
-        setRows(Array.isArray(data?.items) ? data.items : []);
-        setPagination({
-          total: Number(data?.total || 0),
-          page: Number(data?.page || nextPage),
-          pageSize: Number(data?.pageSize || pagination.pageSize),
-          totalPages: Number(data?.totalPages || 0),
-        });
+    setExportError('');
+    const fetchPage = async (page) => {
+      const params = new URLSearchParams({ page:String(page), pageSize:String(spec.size) });
+      if (spec.filters.query) params.set('q', spec.filters.query);
+      if (spec.filters.value) params.set(filterKey, spec.filters.value);
+      const data = await backendRequest(`${endpoint}?${params}`, adminToken, { signal:task.controller.signal });
+      const result = readAdminListPage(data, page, spec.size);
+      // Do not silently accept a different effective size or slice away
+      // records from a malformed server page.
+      if (fixedPageSize && (result.pageSize !== fixedPageSize || result.rows.length > fixedPageSize)) {
+        throw Object.assign(new Error('Invalid page size.'), { pageSizeMismatch:true });
       }
+      return result;
+    };
+
+    try {
+      let next = await fetchPage(spec.page);
+      if (request.current !== task) return;
+      if (next.backfillPage) {
+        next = await fetchPage(next.backfillPage);
+        if (request.current !== task) return;
+        if (next.backfillPage) throw new Error('Daftar berubah. Muat ulang dari halaman pertama.');
+      }
+      setDataset({ ...next, filters:spec.filters });
+      retrySpec.current = null;
     } catch (err) {
-      setError(err.message);
+      if (request.current === task && !task.controller.signal.aborted) setError(err.pageSizeMismatch ? 'Ukuran halaman pembayaran tidak sesuai. Coba muat ulang.' : adminErrorText(err, 'Daftar catatan belum dapat dimuat.'));
     } finally {
-      setLoading(false);
+      if (request.current === task) {
+        request.current = null;
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadRows(1);
-  }, [endpoint, adminToken, pagination.pageSize]);
+    void loadRows(pageSpec(1, defaultSize, { query:'', value:'' }));
+    return () => {
+      request.current?.controller.abort();
+      request.current = null;
+    };
+  }, [endpoint, adminToken, fixedPageSize]);
+
+  const navigatePage = (page, size = dataset?.pageSize ?? defaultSize) => {
+    if (!dataset || request.current) return;
+    if (dataset.legacyRows) {
+      setDataset({ ...dataset, ...localPageOf(dataset.legacyRows, page, size) });
+      setError('');
+    } else {
+      void loadRows(pageSpec(page,size));
+    }
+  };
+
+  const applyFilters = () => loadRows(pageSpec(1, dataset?.pageSize ?? defaultSize, {
+    query:query.trim(), value:filterValue.trim(),
+  }));
 
   const exportCurrentList = async () => {
-    if (!adminToken) return;
+    if (!adminToken || !dataset) return;
     setExporting(true);
-    setError('');
+    setExportError('');
     try {
       const params = {};
-      if (query.trim()) params.q = query.trim();
-      if (filterValue.trim()) params[filterKey] = filterValue.trim();
+      if (dataset.filters.query) params.q = dataset.filters.query;
+      if (dataset.filters.value) params[filterKey] = dataset.filters.value;
       const exportRows = await fetchAllAdminRows(endpoint, adminToken, params);
       if (!exportRows.length) {
-        setError('Tidak ada data untuk diekspor.');
+        setExportError(infoNotice('Tidak ada data untuk diekspor.'));
         return;
       }
-      const exportColumns = columns.map(column => ({
+      const exportColumns = downloadColumns || columns.map(column => ({
         key: column.key,
         label: column.label,
         value: (row) => {
@@ -4051,88 +3461,141 @@ function BackendListTab({ title, description, endpoint, adminToken, columns }) {
       const name = title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
       downloadSpreadsheet(`urbanmenphoto_${name || 'report'}_${reportDateStamp()}.xls`, exportRows, exportColumns);
     } catch (err) {
-      setError(err.message || 'Export gagal.');
+      setExportError(errorNotice(adminErrorText(err, 'File belum bisa disiapkan. Coba ekspor lagi.')));
     } finally {
       setExporting(false);
     }
   };
 
+  const searchField = <AdminInput
+    value={query}
+    onChange={event => setQuery(event.target.value)}
+    onKeyDown={event => { if (event.key === 'Enter') void applyFilters(); }}
+    aria-label="Cari catatan" placeholder={renderTable ? "ID pembayaran atau ID sesi" : "Cari…"}
+    className="admin-ui-input"
+  />;
+
   return (
-    <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', gap: '1rem', flexWrap: 'wrap' }}>
-        <div>
-          <h2 style={{ margin: 0, color: '#111' }}>{title}</h2>
-          {description && <p style={{ margin: '0.25rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>{description}</p>}
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter') loadRows(1); }}
-            placeholder="Search..."
-            style={{ padding: '0.6rem 0.8rem', border: '1px solid #e9ecef', borderRadius: '6px', minWidth: '180px' }}
-          />
-          <input
+    <div className={renderTable ? "admin-ui-panel admin-payment-ledger" : "admin-ui-panel"}>
+      <AdminPageHeader secondary={secondary} title={title} description={description}>
+        <Button type="button" variant="outline" onClick={exportCurrentList} disabled={exporting || loading || !rows.length || Boolean(error)}>
+          {exporting ? 'Mengekspor…' : 'Export XLS'}
+        </Button>
+      </AdminPageHeader>
+      <div className={statusOptions ? 'admin-ui-data-toolbar admin-payment-filters' : 'admin-ui-data-toolbar'}>
+          {statusOptions ? <label className="admin-payment-filter-field admin-payment-search">
+            <span>Cari catatan</span>{searchField}
+          </label> : searchField}
+          {statusOptions ? <label className="admin-payment-filter-field admin-payment-status">
+            <span>Status pembayaran</span>
+            <AdminNativeSelect className="admin-ui-input" value={filterValue}
+              onChange={event => setFilterValue(event.target.value)}>
+              {statusOptions.map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+            </AdminNativeSelect>
+          </label> : <AdminInput
             value={filterValue}
             onChange={(event) => setFilterValue(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter') loadRows(1); }}
-            placeholder={`Filter ${filterKey}`}
-            style={{ padding: '0.6rem 0.8rem', border: '1px solid #e9ecef', borderRadius: '6px', width: '130px' }}
-          />
-          <button onClick={() => loadRows(1)} style={{ padding: '0.6rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
-            Apply
-          </button>
-          <button onClick={() => loadRows(pagination.page)} style={{ padding: '0.6rem 1rem', background: '#f8f9fa', color: '#111', border: '1px solid #e9ecef', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
-            Refresh
-          </button>
-          <button onClick={exportCurrentList} disabled={exporting} style={{ padding: '0.6rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: exporting ? 'wait' : 'pointer', fontWeight: 'bold' }}>
-            {exporting ? 'Exporting...' : 'Export XLS'}
-          </button>
-        </div>
+            onKeyDown={(event) => { if (event.key === 'Enter') void applyFilters(); }}
+            aria-label={`Filter ${filterKey}`} placeholder={`Filter ${filterKey}`}
+            className="admin-ui-input"
+          />}
+          <Button type="button" variant="outline" onClick={applyFilters}>Terapkan</Button>
+          <Button type="button" variant="ghost" onClick={() => loadRows(pageSpec(dataset?.page ?? 1))}>Refresh</Button>
       </div>
 
-      {error && <div style={{ marginBottom: '1rem', padding: '0.8rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' }}>{error}</div>}
+      <AdminNotice notice={error ? errorNotice((dataset ? 'Daftar terakhir tetap tampil. ' : '') + error) : null}
+        busy={loading} onAction={() => loadRows(retrySpec.current ?? pageSpec(1))} />
+      <AdminNotice notice={exportError} />
+      {renderTable && dataset && !loading &&
+        (dataset.filters.query !== query.trim() || dataset.filters.value !== filterValue) &&
+        <p role="status" className="admin-payment-draft-note">Terapkan untuk memperbarui daftar dan ekspor.</p>}
+      {loading && <p className="admin-ui-empty" role="status">{dataset ? 'Memuat halaman…' : 'Memuat data…'}</p>}
 
-      {loading ? (
-        <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed #ced4da', borderRadius: '8px', color: '#6c757d' }}>Memuat data...</div>
-      ) : rows.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '4rem 2rem', border: '1px dashed #ced4da', borderRadius: '8px', color: '#6c757d' }}>Belum ada data.</div>
-      ) : (
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-            <thead>
-              <tr style={{ borderBottom: '2px solid #e9ecef', color: '#6c757d', fontSize: '0.85rem', textTransform: 'uppercase' }}>
-                {columns.map(col => <th key={col.key} style={{ padding: '1rem 0.75rem' }}>{col.label}</th>)}
-              </tr>
-            </thead>
-            <tbody>
+      {!loading && !error && rows.length === 0 && dataset && <p className="admin-ui-empty">
+        {dataset.total === null ? 'Jumlah dan kelengkapan data belum bisa dipastikan.' : 'Belum ada data.'}
+      </p>}
+      {rows.length > 0 && (renderTable ? renderTable({ rows,dataset,tableRegion,loading }) :
+        <div ref={tableRegion} className="admin-table-scroll admin-ui-table" role="region" tabIndex={0} aria-label="Daftar catatan" aria-busy={loading || undefined}>
+          <Table bare style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+            <TableHeader>
+              <TableRow style={{ borderBottom: '2px solid var(--admin-control-border,#e9ecef)', color: 'var(--admin-control-muted,#6c757d)', fontSize: '0.85rem', textTransform: 'uppercase' }}>
+                <AdminNumberHead />
+                {columns.map(col => <TableHead key={col.key} style={{ padding: '1rem 0.75rem' }}>{col.label}</TableHead>)}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {rows.map((row, idx) => (
-                <tr key={row.id || row.tokenHash || idx} style={{ borderBottom: '1px solid #f1f3f5' }}>
+                <TableRow key={row.id || row.tokenHash || idx} style={{ borderBottom: '1px solid var(--admin-control-border,#f1f3f5)' }}>
+                  <AdminNumberCell index={idx} slice={dataset} />
                   {columns.map(col => (
-                    <td key={col.key} style={{ padding: '1rem 0.75rem', color: '#374151', fontSize: '0.9rem', verticalAlign: 'top' }}>
+                    <TableCell key={col.key} style={{ padding: '1rem 0.75rem', color: 'var(--admin-surface-fg,#374151)', fontSize: '0.9rem', verticalAlign: 'top' }}>
                       {col.render ? col.render(row) : String(row[col.key] ?? '-')}
-                    </td>
+                    </TableCell>
                   ))}
-                </tr>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-          <AdminPagination
-            page={pagination.page}
-            totalPages={pagination.totalPages}
-            pageSize={pagination.pageSize}
-            total={pagination.total}
-            onPageChange={loadRows}
-            onPageSizeChange={(size) => setPagination(prev => ({ ...prev, pageSize: size, page: 1 }))}
-          />
-        </div>
-      )}
+            </TableBody>
+          </Table>
+        </div>)}
+      {dataset && <AdminPagination {...dataset} rowCount={rows.length} label={`Halaman ${title.toLowerCase()}`} busy={loading}
+        fallbackFocusRef={tableRegion} onPageChange={navigatePage}
+        onPageSizeChange={fixedPageSize ? undefined : size => navigatePage(1,size)} />}
     </div>
   );
 }
 
-function AdminSessionDetailModal({ detail, loading, error, onClose }) {
+function PaymentsTab({ adminToken,active,visible,onOpenSession }) {
+  const [selected,setSelected] = useState(null);
+  const opener = useRef(null);
+  const returnToSessionLink = useRef(false);
+  useEffect(() => { if (!active) setSelected(null); },[active]);
+  return <>
+    <BackendListTab secondary title="Transaksi" description="Cek status dan nominal akhir. Buka Detail untuk melihat riwayat."
+      endpoint="/api/admin/payments" fixedPageSize={10} statusOptions={adminPaymentStatuses} adminToken={adminToken}
+      downloadColumns={adminPaymentExportColumns} renderTable={state =>
+        <AdminPaymentsTable {...state} onDetail={(payment,button) => {
+          opener.current = button;
+          returnToSessionLink.current = false;
+          setSelected(payment);
+        }} />} />
+    {visible && active && selected && <AdminPaymentDetails key={selected.id} payment={selected} adminToken={adminToken}
+      focusSessionLink={returnToSessionLink.current} onOpenSession={row => {
+        returnToSessionLink.current = onOpenSession(row);
+        return returnToSessionLink.current;
+      }} opener={opener} onClose={() => setSelected(null)} />}
+  </>;
+}
+
+function PaymentsWorkspace({ adminToken,panel,onPanelChange,visible,onOpenSession }) {
+  const [visited,setVisited] = useState(() => new Set([panel]));
+  useEffect(() => {
+    setVisited(current => current.has(panel) ? current : new Set([...current,panel]));
+  },[panel]);
+  return <section className="admin-ui-panel admin-payments-workspace">
+    <AdminPageHeader title="Pembayaran" description="Lihat transaksi dan riwayat perubahannya di satu tempat." />
+    <AdminTabs value={panel} onValueChange={onPanelChange}>
+      <AdminTabsList aria-label="Tampilan pembayaran">
+        <AdminTab value="transaksi">Transaksi</AdminTab>
+        <AdminTab value="riwayat">Riwayat pembayaran</AdminTab>
+      </AdminTabsList>
+      <AdminTabPanel value="transaksi">
+        {(panel === 'transaksi' || visited.has('transaksi')) && <PaymentsTab adminToken={adminToken} active={panel === 'transaksi'} visible={visible} onOpenSession={onOpenSession} />}
+      </AdminTabPanel>
+      <AdminTabPanel value="riwayat">
+        {(panel === 'riwayat' || visited.has('riwayat')) && <TransactionTab adminToken={adminToken} />}
+      </AdminTabPanel>
+    </AdminTabs>
+  </section>;
+}
+
+function AdminSessionDetailModal({ detail, loading, error, onClose, onRetry, opener, qrAdminToken }) {
   const session = detail?.session || {};
+  let qrSession;
+  if(qrAdminToken && !loading && !error && session.status==='finalized') {
+    try { const candidate=sessionSupportModel({session,payments:[]},session.id,window.location.origin);
+      if(candidate.gallery==='wifi-stored' && supportAvailability(candidate)==='active') qrSession=candidate;
+    } catch { /* Missing or mismatched metadata is not proof of a Wi-Fi QR. */ }
+  }
   const images = [
     session.animatedImage?.url,
     session.finalImage?.url,
@@ -4144,20 +3607,13 @@ function AdminSessionDetailModal({ detail, loading, error, onClose }) {
   const auditLogs = detail?.auditLogs || [];
 
   return (
-    <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(17, 24, 39, 0.58)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem' }}>
-      <div style={{ width: 'min(1100px, 100%)', maxHeight: '88vh', overflowY: 'auto', background: 'white', borderRadius: '8px', border: '1px solid #e5e7eb', boxShadow: '0 24px 70px rgba(0,0,0,0.25)', padding: '1.5rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', marginBottom: '1.25rem' }}>
-          <div>
-            <h2 style={{ margin: 0, color: '#111' }}>Session Detail</h2>
-            <p style={{ margin: '0.35rem 0 0', color: '#6c757d', fontFamily: 'monospace', fontSize: '0.9rem' }}>{session.id || '-'}</p>
-          </div>
-          <button onClick={onClose} style={{ padding: '0.55rem 0.85rem', background: '#f8f9fa', border: '1px solid #e9ecef', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>Close</button>
-        </div>
-
+    <RegistryAdminDialog open title="Detail sesi" description={session.id || undefined}
+      restoreFocusRef={opener} className="sm:max-w-[min(66rem,calc(100vw-1rem))]"
+      onOpenChange={next => { if (!next) onClose(); }}>
         {loading ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: '#6c757d' }}>Memuat detail...</div>
+          <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--admin-control-muted,#6c757d)' }}>Memuat detail...</div>
         ) : error ? (
-          <div style={{ padding: '1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' }}>{error}</div>
+          <AdminNotice notice={errorNotice(error)} onAction={onRetry} />
         ) : (
           <div style={{ display: 'grid', gap: '1.25rem' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.9rem' }}>
@@ -4167,38 +3623,40 @@ function AdminSessionDetailModal({ detail, loading, error, onClose }) {
                 ['Expires', formatDateTime(session.expiresAt)],
                 ['Download', session.downloadUrl],
               ].map(([label, value]) => (
-                <div key={label} style={{ border: '1px solid #e9ecef', borderRadius: '8px', padding: '0.9rem', background: '#f8f9fa' }}>
-                  <div style={{ color: '#6c757d', fontSize: '0.76rem', fontWeight: '900', textTransform: 'uppercase', marginBottom: '0.35rem' }}>{label}</div>
-                  <div style={{ color: '#111827', fontWeight: '800', overflowWrap: 'anywhere' }}>{value || '-'}</div>
+                <div key={label} style={{ border: '1px solid var(--admin-control-border,#e9ecef)', borderRadius: '8px', padding: '0.9rem', background: 'var(--admin-control-secondary,#f8f9fa)' }}>
+                  <div style={{ color: 'var(--admin-control-muted,#6c757d)', fontSize: '0.76rem', fontWeight: '900', textTransform: 'uppercase', marginBottom: '0.35rem' }}>{label}</div>
+                  <div style={{ color: 'var(--admin-surface-fg,#111827)', fontWeight: '800', overflowWrap: 'anywhere' }}>{value || '-'}</div>
                 </div>
               ))}
             </div>
 
+            {qrSession && <section aria-label="QR galeri">
+              <AdminIssuedGalleryQR key={qrSession.id} sessionId={qrSession.id} expiresAt={qrSession.expiresAt} adminToken={qrAdminToken}/>
+            </section>}
             <section>
-              <h3 style={{ margin: '0 0 0.75rem', color: '#111' }}>Media</h3>
+              <h3 style={{ margin: '0 0 0.75rem', color: 'var(--admin-surface-fg,#111)' }}>Media</h3>
               {images.length === 0 ? (
-                <div style={{ padding: '1rem', borderRadius: '8px', border: '1px dashed #ced4da', color: '#6c757d' }}>Belum ada media.</div>
+                <div style={{ padding: '1rem', borderRadius: '8px', border: '1px dashed var(--admin-control-stroke,#ced4da)', color: 'var(--admin-control-muted,#6c757d)' }}>Belum ada media.</div>
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '0.75rem' }}>
                   {images.map((url, index) => (
-                    <a key={`${url}-${index}`} href={url} target="_blank" rel="noreferrer" style={{ display: 'block', border: '1px solid #e9ecef', borderRadius: '8px', overflow: 'hidden', background: '#f8f9fa', textDecoration: 'none' }}>
+                    <a key={`${url}-${index}`} href={url} target="_blank" rel="noreferrer" style={{ display: 'block', border: '1px solid var(--admin-control-border,#e9ecef)', borderRadius: '8px', overflow: 'hidden', background: 'var(--admin-control-secondary,#f8f9fa)', textDecoration: 'none' }}>
                       <img src={url} alt={`Session media ${index + 1}`} style={{ width: '100%', aspectRatio: '4/3', objectFit: 'cover', display: 'block' }} />
-                      <div style={{ padding: '0.5rem', color: '#374151', fontSize: '0.78rem', fontWeight: '800' }}>{url.includes('.gif') ? 'GIF' : `Image ${index + 1}`}</div>
+                      <div style={{ padding: '0.5rem', color: 'var(--admin-surface-fg,#374151)', fontSize: '0.78rem', fontWeight: '800' }}>{url.includes('.gif') ? 'GIF' : `Image ${index + 1}`}</div>
                     </a>
                   ))}
                 </div>
               )}
             </section>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))', gap: '1rem' }}>
               <DetailList title="Payments" rows={payments} columns={['provider', 'amount', 'status', 'createdAt']} />
               <DetailList title="Messages" rows={messages} columns={['channel', 'recipient', 'status', 'createdAt']} />
               <DetailList title="Activity" rows={auditLogs} columns={['action', 'success', 'createdAt']} />
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </RegistryAdminDialog>
   );
 }
 
@@ -4238,7 +3696,7 @@ const emptyVoucherForm = {
   code: '',
   name: '',
   type: 'fixed',
-  value: 0,
+  value: '',
   minAmount: 0,
   maxDiscount: 0,
   usageLimit: 0,
@@ -4247,21 +3705,9 @@ const emptyVoucherForm = {
   endsAt: ''
 };
 
-const toDateInputValue = (dateString) => {
-  if (!dateString) return '';
-  return new Date(dateString).toISOString().split('T')[0];
-};
+const toDateInputValue = value => value ? getJakartaDate(value) : '';
 
-const dateInputToISOString = (dateString, isEndOfDay = false) => {
-  if (!dateString) return null;
-  const d = new Date(dateString);
-  if (isEndOfDay) {
-    d.setHours(23, 59, 59, 999);
-  } else {
-    d.setHours(0, 0, 0, 0);
-  }
-  return d.toISOString();
-};
+
 
 const voucherStatus = (voucher) => {
   if (!voucher.active) return 'inactive';
@@ -4272,79 +3718,75 @@ const voucherStatus = (voucher) => {
   return 'active';
 };
 
-function AddVoucherModal({ isOpen, onClose, form, updateForm, saveVoucher, saving, error, isEdit }) {
+function AddVoucherModal({ isOpen, onClose, opener, form, updateForm, saveVoucher, saving, error, serverError, isEdit }) {
   if (!isOpen) return null;
   return (
-    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-      <div style={{ background: 'white', borderRadius: '8px', padding: '2rem', width: '100%', maxWidth: '500px', maxHeight: '90vh', overflowY: 'auto' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-          <h2 style={{ margin: 0, color: '#111827', fontSize: '1.25rem' }}>{isEdit ? 'Edit Voucher' : 'Buat Voucher Baru'}</h2>
-          <button onClick={onClose} style={{ background: 'none', border: 'none', fontSize: '1.5rem', cursor: 'pointer', color: '#6b7280', borderRadius: '8px' }}>&times;</button>
-        </div>
-
-        {error && <div style={{ padding: '0.85rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', marginBottom: '1rem', fontWeight: 600, fontSize: '0.9rem' }}>{error}</div>}
-
-        <form onSubmit={saveVoucher} style={{ display: 'grid', gap: '1rem' }}>
-          <label style={{ display: 'grid', gap: '0.35rem', color: '#374151', fontSize: '0.9rem', fontWeight: 600 }}>
+    <AdminDialog labelId="admin-voucher-dialog-title" title={isEdit ? 'Edit Voucher' : 'Buat Voucher Baru'} opener={opener} onDismiss={onClose} dismissDisabled={saving}>
+      <h2 id="admin-voucher-dialog-title">{isEdit ? 'Edit Voucher' : 'Buat Voucher Baru'}</h2>
+      {error && <AdminStatus tone="negative">{error}</AdminStatus>}
+      <AdminNotice notice={errorNotice(serverError)} />
+      <form noValidate onSubmit={saveVoucher}>
+        <fieldset disabled={saving} className="admin-ui-form-fields admin-ui-voucher-fields" aria-label="Rincian voucher">
+          <label className="admin-ui-form-label">
             Kode Voucher
-            <input value={form.code} onChange={e => updateForm('code', e.target.value.toUpperCase())} placeholder="PROMO2026" required maxLength={32} style={{ padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px', textTransform: 'uppercase' }} />
+            <AdminInput name="code" data-admin-dialog-focus value={form.code} onChange={e => updateForm('code', e.target.value.toUpperCase())} placeholder="PROMO2026" required maxLength={32} className="admin-ui-input uppercase" />
           </label>
 
-          <label style={{ display: 'grid', gap: '0.35rem', color: '#374151', fontSize: '0.9rem', fontWeight: 600 }}>
+          <label className="admin-ui-form-label">
             Nama Voucher (Opsional)
-            <input value={form.name} onChange={e => updateForm('name', e.target.value)} placeholder="Diskon Spesial" style={{ padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
+            <AdminInput value={form.name} onChange={e => updateForm('name', e.target.value)} placeholder="Diskon Spesial" className="admin-ui-input" />
           </label>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-            <label style={{ display: 'grid', gap: '0.35rem', color: '#374151', fontSize: '0.9rem', fontWeight: 600 }}>
+          <div className="admin-ui-form-pair">
+            <label className="admin-ui-form-label">
               Tipe Diskon
-              <select value={form.type} onChange={e => updateForm('type', e.target.value)} style={{ padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px', background: 'white' }}>
+              <AdminNativeSelect value={form.type} onChange={e => updateForm('type', e.target.value)} className="admin-ui-input">
                 <option value="fixed">Tunai (Rp)</option>
                 <option value="percent">Diskon (%)</option>
-              </select>
+              </AdminNativeSelect>
             </label>
-            <label style={{ display: 'grid', gap: '0.35rem', color: '#374151', fontSize: '0.9rem', fontWeight: 600 }}>
+            <label className="admin-ui-form-label">
               Nilai
-              <input type="number" min="1" max={form.type === 'percent' ? "100" : undefined} value={form.value} onChange={e => updateForm('value', e.target.value)} placeholder={form.type === 'percent' ? '10' : '5000'} required style={{ padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
+              <AdminInput name="value" type="number" min="1" step="1" max={form.type === 'percent' ? "100" : undefined} value={form.value} onChange={e => updateForm('value', e.target.value)} placeholder={form.type === 'percent' ? '10' : '5000'} required className="admin-ui-input" />
             </label>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-            <label style={{ display: 'grid', gap: '0.35rem', color: '#374151', fontSize: '0.9rem', fontWeight: 600 }}>
-              Mulai (Opsional)
-              <input type="date" value={form.startsAt} onChange={e => updateForm('startsAt', e.target.value)} style={{ padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
+          <div className="admin-ui-form-pair">
+            <label className="admin-ui-form-label">
+              Mulai (WIB, opsional)
+              <AdminDateField aria-label="Mulai berlaku (WIB)" value={form.startsAt} max={form.endsAt || undefined} onChange={value => updateForm('startsAt', value)} />
             </label>
-            <label style={{ display: 'grid', gap: '0.35rem', color: '#374151', fontSize: '0.9rem', fontWeight: 600 }}>
-              Berakhir (Opsional)
-              <input type="date" value={form.endsAt} onChange={e => updateForm('endsAt', e.target.value)} style={{ padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
+            <label className="admin-ui-form-label">
+              Berakhir (WIB, opsional)
+              <AdminDateField aria-label="Berakhir (WIB)" value={form.endsAt} min={form.startsAt || undefined} onChange={value => updateForm('endsAt', value)} />
             </label>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', alignItems: 'end' }}>
-            <label style={{ display: 'grid', gap: '0.35rem', color: '#374151', fontSize: '0.9rem', fontWeight: 600 }}>
-              Limit Pemakaian
-              <input type="number" min="0" value={form.usageLimit} onChange={e => updateForm('usageLimit', e.target.value)} placeholder="0 = unlimited" style={{ padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px' }} />
+          <div className="admin-ui-form-pair">
+            <label className="admin-ui-form-label">
+              Kuota pemakaian
+              <AdminInput name="usageLimit" type="number" min="0" step="1" aria-describedby="voucher-usage-help" value={form.usageLimit} onChange={e => updateForm('usageLimit', e.target.value)} placeholder="0" className="admin-ui-input" />
+              <small id="voucher-usage-help">0 atau kosong berarti tanpa batas.</small>
             </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem', border: '1px solid #d1d5db', borderRadius: '8px', color: '#374151', fontWeight: 600 }}>
-              <input type="checkbox" checked={form.active} onChange={e => updateForm('active', e.target.checked)} />
+            <label className="admin-ui-form-checkbox">
+              <AdminInput type="checkbox" checked={form.active} onChange={e => updateForm('active', e.target.checked)} />
               Aktif
             </label>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '1rem', marginTop: '1.5rem' }}>
-            <button type="button" onClick={onClose} style={{ padding: '0.75rem 1.5rem', borderRadius: '8px', border: '1px solid #d1d5db', background: 'white', color: '#374151', fontWeight: 600, cursor: 'pointer' }}>Batal</button>
-            <button type="submit" disabled={saving} style={{ padding: '0.75rem 1.5rem', borderRadius: '8px', border: 'none', background: '#40a3eb', color: 'white', fontWeight: 600, cursor: saving ? 'wait' : 'pointer' }}>
-              {saving ? 'Menyimpan...' : 'Simpan Voucher'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        </fieldset>
+        <div className="admin-ui-actions admin-ui-actions-end">
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Batal</Button>
+          <Button type="submit" disabled={saving}>{saving ? 'Menyimpan…' : 'Simpan Voucher'}</Button>
+        </div>
+      </form>
+    </AdminDialog>
   );
 }
 
 function VoucherSettingsTab({ adminToken }) {
   const [vouchers, setVouchers] = useState([]);
+  const dialogOpener = useRef(null);
   const [activeTab, setActiveTab] = useState('tunai'); // 'tunai' | 'diskon'
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -4354,24 +3796,39 @@ function VoucherSettingsTab({ adminToken }) {
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const voucherSaving = useRef(false);
+  const [listFailed, setListFailed] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  const voucherDeleteOpener = useRef(null);
+  const [deleteVoucherChoice, setDeleteVoucherChoice] = useState(null);
+  const [deleteVoucherError, setDeleteVoucherError] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [serverError, setServerError] = useState('');
+  const [partialDelete, setPartialDelete] = useState(false);
+  const readVersion = useRef(0);
 
   const loadVouchers = async () => {
     if (!adminToken) return;
+    const version = ++readVersion.current;
     setLoading(true);
+    setListFailed(false);
     try {
       const data = await backendRequest('/api/admin/vouchers', adminToken);
-      setVouchers(Array.isArray(data) ? data : []);
-    } catch (err) {
-      console.error(err);
+      if (!Array.isArray(data) || data.some(v => typeof v?.id !== 'string' || typeof v?.code !== 'string')) throw new Error('Invalid catalog.');
+      if (version !== readVersion.current) return;
+      setVouchers(data);
+      const ids = new Set(data.map(v => v.id));
+      setSelectedIds(current => new Set([...current].filter(id => ids.has(id))));
+    } catch {
+      if (version === readVersion.current) setListFailed(true);
     } finally {
-      setLoading(false);
+      if (version === readVersion.current) setLoading(false);
     }
   };
 
-  useEffect(() => { loadVouchers(); }, [adminToken]);
+  useEffect(() => { void loadVouchers(); return () => { readVersion.current += 1; }; }, [adminToken]);
 
   const filteredVouchers = vouchers.filter(v => activeTab === 'tunai' ? v.type === 'fixed' : v.type === 'percent');
   const isAllSelected = filteredVouchers.length > 0 && filteredVouchers.every(v => selectedIds.has(v.id));
@@ -4401,6 +3858,7 @@ function VoucherSettingsTab({ adminToken }) {
     updateForm('type', activeTab === 'tunai' ? 'fixed' : 'percent');
     setIsModalOpen(true);
     setError('');
+    setServerError('');
   };
 
   const openModalEdit = (voucher) => {
@@ -4420,6 +3878,7 @@ function VoucherSettingsTab({ adminToken }) {
     });
     setIsModalOpen(true);
     setError('');
+    setServerError('');
   };
 
   const updateForm = (key, value) => {
@@ -4428,34 +3887,36 @@ function VoucherSettingsTab({ adminToken }) {
 
   const saveVoucher = async (event) => {
     event.preventDefault();
-    if (!adminToken) return;
+    if (!adminToken || voucherSaving.current) return;
+    // An optional date with an invalid display draft must not become an open-ended date.
+    const invalidDate = event.currentTarget.querySelector('.admin-shadcn-date-input:invalid');
+    if (invalidDate) {
+      setError(invalidDate.getAttribute('aria-label') + ': ' + invalidDate.validationMessage);
+      invalidDate.focus();
+      return;
+    }
+    let payload;
+    try { payload = manualVoucherPayload(form); }
+    catch (cause) { setError(cause.message); return; }
+    // A browser can represent an incomplete number ('-' or 'e') with an empty
+    // value. Do not silently turn that into an unlimited optional quota.
+    const invalidNumber = Array.from(event.currentTarget.querySelectorAll('input[type="number"]')).find(input => input.validity.badInput);
+    if (invalidNumber) { setError('Masukkan angka yang valid.'); invalidNumber.focus(); return; }
+    voucherSaving.current = true;
     setSaving(true);
     setError('');
+    setServerError('');
     setMessage('');
     try {
-      const payload = {
-        id: form.id || undefined,
-        code: form.code.trim(),
-        name: form.name.trim(),
-        type: form.type,
-        value: Number(form.value || 0),
-        minAmount: Number(form.minAmount || 0),
-        maxDiscount: Number(form.maxDiscount || 0),
-        usageLimit: Number(form.usageLimit || 0),
-        active: Boolean(form.active),
-        startsAt: dateInputToISOString(form.startsAt),
-        endsAt: dateInputToISOString(form.endsAt, true),
-      };
-
-      if (payload.type === 'percent' && payload.value > 100) {
-        throw new Error('Persentase diskon tidak boleh lebih dari 100%.');
-      }
-
       const endpoint = editingId ? `/api/admin/vouchers/${editingId}` : '/api/admin/vouchers';
       const saved = await backendRequest(endpoint, adminToken, {
         method: editingId ? 'PUT' : 'POST',
         body: JSON.stringify(payload),
       });
+      if (!voucherSaveMatches(saved,payload) || (editingId && saved.id !== editingId) ||
+          (!editingId && vouchers.some(v => v.id === saved.id))) throw new Error('Unconfirmed voucher.');
+      setActiveTab(saved.type === 'percent' ? 'diskon' : 'tunai');
+      setSelectedIds(new Set());
       setVouchers(prev => {
         const exists = prev.some(item => item.id === saved.id);
         return exists ? prev.map(item => item.id === saved.id ? saved : item) : [saved, ...prev];
@@ -4464,179 +3925,162 @@ function VoucherSettingsTab({ adminToken }) {
       setIsModalOpen(false);
       resetForm();
     } catch (err) {
-      setError(err.message || 'Gagal menyimpan voucher.');
+      setServerError(err.status === 409 ? 'Kode voucher sudah digunakan. Pilih kode lain.'
+        : adminErrorText(err, 'Penyimpanan voucher belum terkonfirmasi. Isian tetap ada. Periksa daftar sebelum mencoba lagi.'));
     } finally {
+      voucherSaving.current = false;
       setSaving(false);
     }
   };
 
-  const deleteSelected = async () => {
-    if (selectedIds.size === 0) return;
-    if (!window.confirm(`Yakin ingin menghapus ${selectedIds.size} voucher terpilih?`)) return;
+  const proposeVoucherDelete = (opener, voucher = null) => {
+    const ids = voucher ? [voucher.id] : Array.from(selectedIds);
+    if (!ids.length || !adminToken || deletingRef.current) return;
+    voucherDeleteOpener.current = opener;
+    setDeleteVoucherError('');
+    setPartialDelete(false);
+    setMessage('');
+    setDeleteVoucherChoice({ids,voucher});
+  };
+
+  const confirmVoucherDelete = async () => {
+    if (!deleteVoucherChoice || !adminToken || deletingRef.current) return;
+    const {ids,voucher} = deleteVoucherChoice;
+    deletingRef.current = true;
     setDeleting(true);
+    setDeleteVoucherError('');
     try {
-      await backendRequest('/api/admin/vouchers/bulk-delete', adminToken, {
-        method: 'POST',
-        body: JSON.stringify({ ids: Array.from(selectedIds) }),
-      });
-      setVouchers(prev => prev.filter(item => !selectedIds.has(item.id)));
-      setSelectedIds(new Set());
-      setMessage('Voucher terpilih berhasil dihapus.');
+      if (voucher) await backendRequest(`/api/admin/vouchers/${encodeURIComponent(voucher.id)}`, adminToken, { method:'DELETE', expectedStatus:204 });
+      else {
+        const receipt = await backendRequest('/api/admin/vouchers/bulk-delete', adminToken, {
+          method:'POST', body:JSON.stringify({ ids }),
+        });
+        if (receipt?.deleted !== ids.length) {
+          setPartialDelete(true);
+          setDeleteVoucherError('Penghapusan semua voucher belum terkonfirmasi. Tutup dialog dan periksa daftar terbaru.');
+          await loadVouchers();
+          return;
+        }
+      }
+      const removed = new Set(ids);
+      setVouchers(previous => previous.filter(item => !removed.has(item.id)));
+      setSelectedIds(previous => new Set([...previous].filter(id => !removed.has(id))));
+      setMessage(voucher ? 'Voucher berhasil dihapus.' : 'Voucher terpilih berhasil dihapus.');
+      setDeleteVoucherChoice(null);
     } catch (err) {
-      alert('Gagal menghapus voucher: ' + err.message);
+      setDeleteVoucherError(adminErrorText(err, 'Penghapusan voucher belum terkonfirmasi. Periksa daftar sebelum mencoba lagi.'));
     } finally {
+      deletingRef.current = false;
       setDeleting(false);
     }
   };
 
-  const deleteSingle = async (voucher) => {
-    if (!window.confirm(`Hapus voucher ${voucher.code}?`)) return;
-    try {
-      await backendRequest(`/api/admin/vouchers/${voucher.id}`, adminToken, { method: 'DELETE' });
-      setVouchers(prev => prev.filter(item => item.id !== voucher.id));
-    } catch (err) {
-      alert('Gagal menghapus voucher: ' + err.message);
-    }
-  };
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+    <section className="admin-ui-panel admin-ui-vouchers">
+      {deleteVoucherChoice && <AdminConfirm title={deleteVoucherChoice.voucher
+        ? 'Hapus voucher ' + deleteVoucherChoice.voucher.code + '?' : 'Hapus voucher terpilih?'}
+        description={deleteVoucherChoice.voucher ? 'Voucher ini tidak bisa digunakan setelah dihapus.' : `${deleteVoucherChoice.ids.length} voucher akan dihapus.`}
+        opener={voucherDeleteOpener} pending={deleting} confirmDisabled={partialDelete} error={deleteVoucherError}
+        onClose={() => setDeleteVoucherChoice(null)} onConfirm={confirmVoucherDelete} />}
       <AddVoucherModal
         isOpen={isModalOpen}
+        opener={dialogOpener}
         onClose={() => setIsModalOpen(false)}
         form={form}
         updateForm={updateForm}
         saveVoucher={saveVoucher}
         saving={saving}
-        error={error}
+        error={error} serverError={serverError}
         isEdit={!!editingId}
       />
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-        <h2 style={{ margin: 0, color: '#111827', fontSize: '1.5rem', fontWeight: 700 }}>Manajemen Voucher</h2>
-        <p style={{ margin: 0, color: '#6b7280' }}>Kelola voucher tunai dan diskon untuk proyek Anda.</p>
-      </div>
+      <AdminPageHeader title="Voucher" description="Buat atau edit kode secara manual. Impor berkas belum tersedia.">
+        <Button type="button" onClick={event => { dialogOpener.current = event.currentTarget; openModalNew(); }}>
+          Buat Voucher {activeTab === 'tunai' ? 'Tunai' : 'Diskon'}
+        </Button>
+      </AdminPageHeader>
+      <AdminNotice notice={listFailed ? errorNotice(vouchers.length ? 'Daftar voucher terbaru belum tersedia. Daftar terakhir tetap tampil.' : 'Daftar voucher belum dapat dimuat.') : null}
+        onAction={loadVouchers} actionLabel="Muat ulang daftar voucher" busy={loading} />
+      <AdminNotice notice={isModalOpen || deleteVoucherChoice ? null : message ? successNotice(message)
+        : {...errorNotice(deleteVoucherError || serverError), announce:false}} />
 
-      {message && <div style={{ padding: '0.75rem 1rem', background: '#dcfce7', color: '#166534', borderRadius: '8px', fontWeight: 600 }}>{message}</div>}
-
-      <div style={{ borderBottom: '1px solid #e5e7eb', display: 'flex', gap: '2rem' }}>
-        <button
-          onClick={() => { setActiveTab('tunai'); setSelectedIds(new Set()); }}
-          style={{ padding: '0.75rem 0', background: 'none', border: 'none', borderBottom: activeTab === 'tunai' ? '2px solid #40a3eb' : '2px solid transparent', color: activeTab === 'tunai' ? '#40a3eb' : '#6b7280', fontWeight: 600, fontSize: '0.95rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
-        >
-          Voucher Tunai
-          <span style={{ padding: '2px 8px', borderRadius: '8px', background: activeTab === 'tunai' ? '#eff6ff' : '#f3f4f6', color: activeTab === 'tunai' ? '#1d4ed8' : '#6b7280', fontSize: '0.75rem' }}>{vouchers.filter(v => v.type === 'fixed').length}</span>
-        </button>
-        <button
-          onClick={() => { setActiveTab('diskon'); setSelectedIds(new Set()); }}
-          style={{ padding: '0.75rem 0', background: 'none', border: 'none', borderBottom: activeTab === 'diskon' ? '2px solid #40a3eb' : '2px solid transparent', color: activeTab === 'diskon' ? '#40a3eb' : '#6b7280', fontWeight: 600, fontSize: '0.95rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
-        >
-          Voucher Diskon
-          <span style={{ padding: '2px 8px', borderRadius: '8px', background: activeTab === 'diskon' ? '#eff6ff' : '#f3f4f6', color: activeTab === 'diskon' ? '#1d4ed8' : '#6b7280', fontSize: '0.75rem' }}>{vouchers.filter(v => v.type === 'percent').length}</span>
-        </button>
-      </div>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-        <h3 style={{ margin: 0, color: '#111827', fontSize: '1.25rem' }}>
-          {activeTab === 'tunai' ? 'Voucher Tunai' : 'Voucher Diskon'}
-        </h3>
-        <p style={{ margin: 0, color: '#6b7280', fontSize: '0.9rem' }}>
-          {activeTab === 'tunai' ? 'Kode untuk pembayaran dengan potongan harga nominal tetap.' : 'Kode untuk pembayaran dengan potongan harga persentase.'}
-        </p>
-
-        <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
-          <button onClick={openModalNew} style={{ padding: '0.65rem 1.25rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>
-            Buat Voucher {activeTab === 'tunai' ? 'Tunai' : 'Diskon'}
-          </button>
-          <button style={{ padding: '0.65rem 1.25rem', background: '#10b981', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 600, cursor: 'pointer' }}>
-            Upload Tabel Voucher
-          </button>
+      <div className="admin-ui-voucher-toolbar">
+        <div className="admin-ui-segment" role="group" aria-label="Jenis voucher">
+          <Button type="button" variant="ghost" aria-pressed={activeTab === 'tunai'} onClick={() => { setActiveTab('tunai'); setSelectedIds(new Set()); }}>
+            Voucher Tunai {!loading && !listFailed && <span>{vouchers.filter(v => v.type === 'fixed').length}</span>}
+          </Button>
+          <Button type="button" variant="ghost" aria-pressed={activeTab === 'diskon'} onClick={() => { setActiveTab('diskon'); setSelectedIds(new Set()); }}>
+            Voucher Diskon {!loading && !listFailed && <span>{vouchers.filter(v => v.type === 'percent').length}</span>}
+          </Button>
         </div>
-
-        <div style={{ display: 'flex', gap: '0.5rem', padding: '0.5rem', background: '#f8fafc', border: '1px solid #e5e7eb', borderRadius: '8px', width: 'fit-content', marginTop: '0.5rem' }}>
-          <button disabled style={{ padding: '0.4rem 0.75rem', background: 'none', border: 'none', color: '#9ca3af', fontWeight: 600, cursor: 'not-allowed', borderRadius: '8px' }}>
-            Unduh Terpilih ({selectedIds.size})
-          </button>
-          <div style={{ width: '1px', background: '#e5e7eb', margin: '0.25rem 0' }}></div>
-          <button onClick={deleteSelected} disabled={selectedIds.size === 0 || deleting} style={{ padding: '0.4rem 0.75rem', background: 'none', border: 'none', color: selectedIds.size > 0 ? '#dc2626' : '#9ca3af', fontWeight: 600, cursor: selectedIds.size > 0 ? 'pointer' : 'not-allowed', borderRadius: '8px' }}>
-            {deleting ? 'Menghapus...' : `Hapus Terpilih (${selectedIds.size})`}
-          </button>
-          <div style={{ width: '1px', background: '#e5e7eb', margin: '0.25rem 0' }}></div>
-          <button disabled style={{ padding: '0.4rem 0.75rem', background: 'none', border: 'none', color: '#9ca3af', fontWeight: 600, cursor: 'not-allowed', borderRadius: '8px' }}>
-            Unduh Tabel
-          </button>
+        <div className="admin-ui-actions">
+          {selectedIds.size > 0 && <Button type="button" variant="outline" className="admin-ui-danger"
+            onClick={event => proposeVoucherDelete(event.currentTarget)} disabled={deleting}>{deleting ? 'Menghapus…' : `Hapus Terpilih (${selectedIds.size})`}</Button>}
         </div>
       </div>
 
-      <div style={{ border: '1px solid #e5e7eb', borderRadius: '8px', background: 'white', overflow: 'hidden' }}>
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: '800px' }}>
-            <thead style={{ background: '#f9fafb', borderBottom: '1px solid #e5e7eb' }}>
-              <tr>
-                <th style={{ padding: '1rem', width: '40px' }}>
-                  <input type="checkbox" checked={isAllSelected} onChange={toggleSelectAll} style={{ cursor: 'pointer' }} />
-                </th>
-                <th style={{ padding: '1rem', color: '#4b5563', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Kode</th>
-                <th style={{ padding: '1rem', color: '#4b5563', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Nilai</th>
-                <th style={{ padding: '1rem', color: '#4b5563', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Ketersediaan</th>
-                <th style={{ padding: '1rem', color: '#4b5563', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Masa Berlaku</th>
-                <th style={{ padding: '1rem', color: '#4b5563', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Status</th>
-                <th style={{ padding: '1rem', color: '#4b5563', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Pembuat</th>
-                <th style={{ padding: '1rem', color: '#4b5563', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Aksi</th>
-              </tr>
-            </thead>
-            <tbody>
+      <div>
+        <div className="admin-table-scroll admin-ui-table" role="region" tabIndex={0} aria-label="Daftar voucher">
+          <Table bare style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: '800px' }}>
+            <TableHeader style={{ background: 'var(--admin-layout-sidebar,#f9fafb)', borderBottom: '1px solid var(--admin-control-border,#e5e7eb)' }}>
+              <TableRow>
+                <AdminNumberHead />
+                <TableHead style={{ padding: '1rem', width: '40px' }}>
+                  <AdminInput type="checkbox" aria-label="Pilih semua voucher yang ditampilkan" checked={isAllSelected} onChange={toggleSelectAll} style={{ cursor: 'pointer' }} />
+                </TableHead>
+                <TableHead style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Kode</TableHead>
+                <TableHead style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Nilai</TableHead>
+                <TableHead style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Ketersediaan</TableHead>
+                <TableHead style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Masa Berlaku</TableHead>
+                <TableHead style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Status</TableHead>
+                <TableHead style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Pembuat</TableHead>
+                <TableHead style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Aksi</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {loading ? (
-                <tr><td colSpan="7" style={{ padding: '2rem', textAlign: 'center', color: '#6b7280' }}>Memuat data...</td></tr>
-              ) : filteredVouchers.length === 0 ? (
-                <tr><td colSpan="7" style={{ padding: '3rem', textAlign: 'center', color: '#9ca3af' }}>Tidak ada data voucher.</td></tr>
+                <TableRow><TableCell colSpan={9} style={{ padding: '2rem', textAlign: 'center', color: 'var(--admin-control-muted,#6b7280)' }}>Memuat data...</TableCell></TableRow>
+              ) : listFailed && !vouchers.length ? null : filteredVouchers.length === 0 ? (
+                <TableRow><TableCell colSpan={9} style={{ padding: '3rem', textAlign: 'center', color: 'var(--admin-control-muted,#9ca3af)' }}>Tidak ada data voucher.</TableCell></TableRow>
               ) : (
-                filteredVouchers.map(v => (
-                  <tr key={v.id} style={{ borderBottom: '1px solid #f3f4f6', background: selectedIds.has(v.id) ? '#f0fdf4' : 'transparent' }}>
-                    <td style={{ padding: '1rem' }}>
-                      <input type="checkbox" checked={selectedIds.has(v.id)} onChange={() => toggleSelect(v.id)} style={{ cursor: 'pointer' }} />
-                    </td>
-                    <td style={{ padding: '1rem', fontWeight: 600, color: '#111827' }}>{v.code}</td>
-                    <td style={{ padding: '1rem', color: '#4b5563', fontWeight: 500 }}>{v.type === 'percent' ? `${v.value}%` : formatCurrency(v.value)}</td>
-                    <td style={{ padding: '1rem', color: '#4b5563' }}>{v.usageLimit ? `${v.usedCount || 0} / ${v.usageLimit}` : 'Tidak terbatas'}</td>
-                    <td style={{ padding: '1rem', color: '#4b5563', fontSize: '0.85rem' }}>
-                      {v.startsAt ? new Date(v.startsAt).toLocaleDateString() : '-'} s/d {v.endsAt ? new Date(v.endsAt).toLocaleDateString() : '-'}
-                    </td>
-                    <td style={{ padding: '1rem' }}>
+                filteredVouchers.map((v, index) => (
+                  <TableRow key={v.id} style={{ borderBottom: '1px solid var(--admin-control-border,#f3f4f6)', background: selectedIds.has(v.id) ? 'var(--admin-success-bg,#f0fdf4)' : 'transparent' }}>
+                    <AdminNumberCell index={index} />
+                    <TableCell style={{ padding: '1rem' }}>
+                      <AdminInput type="checkbox" aria-label={`Pilih voucher ${v.code}`} checked={selectedIds.has(v.id)} onChange={() => toggleSelect(v.id)} style={{ cursor: 'pointer' }} />
+                    </TableCell>
+                    <TableCell style={{ padding: '1rem', fontWeight: 600, color: 'var(--admin-surface-fg,#111827)' }}>{v.code}</TableCell>
+                    <TableCell style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontWeight: 500 }}>{v.type === 'percent' ? `${v.value}%` : formatCurrency(v.value)}</TableCell>
+                    <TableCell style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)' }}>{v.usageLimit ? `${v.usedCount || 0} / ${v.usageLimit}` : 'Tidak terbatas'}</TableCell>
+                    <TableCell style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontSize: '0.85rem' }}>
+                      {v.startsAt ? new Date(v.startsAt).toLocaleDateString('id-ID', { timeZone:'Asia/Jakarta' }) : '-'} s/d {v.endsAt ? new Date(v.endsAt).toLocaleDateString('id-ID', { timeZone:'Asia/Jakarta' }) : '-'}
+                    </TableCell>
+                    <TableCell style={{ padding: '1rem' }}>
                       <StatusBadge status={voucherStatus(v)} />
-                    </td>
-                    <td style={{ padding: '1rem', color: '#4b5563', fontSize: '0.85rem' }}>
+                    </TableCell>
+                    <TableCell style={{ padding: '1rem', color: 'var(--admin-control-muted,#4b5563)', fontSize: '0.85rem' }}>
                       {v.createdBy || '-'}
-                    </td>
-                    <td style={{ padding: '1rem', textAlign: 'right' }}>
-                      <button onClick={() => openModalEdit(v)} style={{ padding: '0.4rem 0.75rem', background: 'none', border: '1px solid #e5e7eb', borderRadius: '8px', color: '#374151', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer', marginRight: '0.5rem' }}>Edit</button>
-                      <button onClick={() => deleteSingle(v)} style={{ padding: '0.4rem 0.75rem', background: 'none', border: '1px solid #fee2e2', borderRadius: '8px', color: '#dc2626', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer' }}>Hapus</button>
-                    </td>
-                  </tr>
+                    </TableCell>
+                    <TableCell style={{ padding: '1rem', textAlign: 'right' }}>
+                      <Button onClick={event => { dialogOpener.current = event.currentTarget; openModalEdit(v); }} style={{ padding: '0.4rem 0.75rem', background: 'none', border: '1px solid var(--admin-control-border,#e5e7eb)', borderRadius: '8px', color: 'var(--admin-surface-fg,#374151)', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer', marginRight: '0.5rem' }}>Edit</Button>
+                      <Button onClick={event => proposeVoucherDelete(event.currentTarget, v)} style={{ padding: '0.4rem 0.75rem', background: 'none', border: '1px solid var(--admin-error-line,#fee2e2)', borderRadius: '8px', color: 'var(--admin-control-danger,#dc2626)', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer' }}>Hapus</Button>
+                    </TableCell>
+                  </TableRow>
                 ))
               )}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
-        <div style={{ padding: '1rem', background: '#f9fafb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #e5e7eb' }}>
-          <div style={{ fontSize: '0.85rem', color: '#6b7280' }}>
-            Menampilkan 1 - {filteredVouchers.length} dari {filteredVouchers.length} data
-          </div>
-          <div style={{ fontSize: '0.85rem', color: '#6b7280' }}>
-            Tampilkan per halaman:
-            <select style={{ marginLeft: '0.5rem', padding: '0.25rem 1rem 0.25rem 0.5rem', border: '1px solid #d1d5db', borderRadius: '8px' }}>
-              <option>25</option>
-            </select>
-          </div>
-        </div>
+        {!loading && !listFailed && <p className="admin-ui-table-summary">{filteredVouchers.length} voucher</p>}
       </div>
-    </div>
+    </section>
   );
 }
 
 
 function AdminUsersTab({ adminToken }) {
   const [users, setUsers] = useState([]);
+  const dialogOpener = useRef(null);
   const [form, setForm] = useState({ email: '', password: '', role: 'staff' });
   const [editingUser, setEditingUser] = useState(null);
   const [editForm, setEditForm] = useState({ password: '', role: 'staff' });
@@ -4646,24 +4090,31 @@ function AdminUsersTab({ adminToken }) {
   const [saving, setSaving] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const writing = useRef(false);
+  const readRevision = useRef(0);
   const [successMessage, setSuccessMessage] = useState('');
 
   const loadUsers = async () => {
     if (!adminToken) return;
+    const read = ++readRevision.current;
     setLoading(true);
-    setError('');
+    setLoadError('');
     try {
       const data = await backendRequest('/api/admin/users', adminToken);
-      setUsers(Array.isArray(data) ? data : []);
+      if (!Array.isArray(data) || data.some(user => typeof user?.id !== 'string' || typeof user?.email !== 'string' || !['owner','staff'].includes(user?.role))) throw new Error('Invalid users.');
+      if (readRevision.current === read) setUsers(data);
     } catch (err) {
-      setError(err.message);
+      if (readRevision.current === read) setLoadError(adminErrorText(err, 'Daftar tim belum dapat dimuat.'));
     } finally {
-      setLoading(false);
+      if (readRevision.current === read) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadUsers();
+    void loadUsers();
+    return () => { readRevision.current += 1; };
   }, [adminToken]);
 
   const handleChange = (event) => {
@@ -4698,42 +4149,49 @@ function AdminUsersTab({ adminToken }) {
   };
 
   const closeUserModal = () => {
-    if (saving || updating) return;
+    if (writing.current) return;
     setModalMode(null);
     setEditingUser(null);
     setDeletingUser(null);
     setEditForm({ password: '', role: 'staff' });
-    setError('');
+    setForm({ email: '', password: '', role: 'staff' });
   };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (writing.current) return;
+    writing.current = true;
     setSaving(true);
     setError('');
     setSuccessMessage('');
     try {
-      await backendRequest('/api/admin/users', adminToken, {
-        method: 'POST',
+      const saved = await backendRequest('/api/admin/users', adminToken, {
+        method: 'POST', expectedStatus:201,
         body: JSON.stringify({
           email: form.email,
           password: form.password,
           role: form.role,
         }),
       });
+      if (!saved?.id || saved.email !== form.email.trim().toLowerCase() || saved.role !== form.role || users.some(user => user.id === saved.id)) throw new Error('Unconfirmed user.');
+      setUsers(prev => [...prev,saved]);
       setForm({ email: '', password: '', role: 'staff' });
-      setSuccessMessage('User admin berhasil ditambahkan.');
+      setSuccessMessage('Akun Admin berhasil ditambahkan.');
       setModalMode(null);
       await loadUsers();
     } catch (err) {
-      setError(err.message);
+      setError(err.status === 409 ? 'Email ini sudah terdaftar. Periksa akun yang ada sebelum mencoba lagi.'
+        : adminErrorText(err, 'Penambahan akun belum terkonfirmasi. Isian tetap ada. Periksa daftar sebelum mencoba lagi.'));
     } finally {
+      writing.current = false;
       setSaving(false);
     }
   };
 
   const handleUpdateUser = async (event) => {
     event.preventDefault();
-    if (!editingUser) return;
+    if (!editingUser || writing.current) return;
+    writing.current = true;
     setUpdating(true);
     setError('');
     setSuccessMessage('');
@@ -4742,141 +4200,141 @@ function AdminUsersTab({ adminToken }) {
       if (editForm.password.trim()) {
         body.password = editForm.password;
       }
-      await backendRequest(`/api/admin/users/${editingUser.id}`, adminToken, {
-        method: 'PATCH',
+      const saved = await backendRequest(`/api/admin/users/${encodeURIComponent(editingUser.id)}`, adminToken, {
+        method: 'PATCH', expectedStatus:200,
         body: JSON.stringify(body),
       });
-      setSuccessMessage(`User ${editingUser.email} berhasil diupdate.`);
+      if (saved?.id !== editingUser.id || saved.email !== editingUser.email || saved.role !== body.role) throw new Error('Unconfirmed user.');
+      setUsers(prev => prev.map(user => user.id === saved.id ? saved : user));
+      setSuccessMessage('Perubahan akun Admin dikonfirmasi server.');
       setModalMode(null);
       setEditingUser(null);
       setEditForm({ password: '', role: 'staff' });
       await loadUsers();
     } catch (err) {
-      setError(err.message);
+      setError(adminErrorText(err, 'Perubahan akun belum terkonfirmasi. Isian tetap ada.'));
     } finally {
+      writing.current = false;
       setUpdating(false);
     }
   };
 
   const handleDeleteUser = async () => {
-    if (!deletingUser) return;
+    if (!deletingUser || writing.current) return;
+    writing.current = true;
+    setDeleting(true);
     setError('');
     setSuccessMessage('');
     try {
-      await backendRequest(`/api/admin/users/${deletingUser.id}`, adminToken, { method: 'DELETE' });
-      setSuccessMessage(`User ${deletingUser.email} berhasil dihapus.`);
+      await backendRequest(`/api/admin/users/${encodeURIComponent(deletingUser.id)}`, adminToken, { method:'DELETE', expectedStatus:204 });
+      setUsers(prev => prev.filter(user => user.id !== deletingUser.id));
+      setSuccessMessage('Akun Admin berhasil dihapus.');
       setModalMode(null);
       setDeletingUser(null);
       await loadUsers();
     } catch (err) {
-      setError(err.message);
+      setError(adminErrorText(err, 'Penghapusan akun belum terkonfirmasi. Periksa daftar sebelum mencoba lagi.'));
+    } finally {
+      writing.current = false;
+      setDeleting(false);
     }
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', gap: '1rem' }}>
-          <div>
-            <h2 style={{ margin: 0, color: '#111' }}>Admin Users</h2>
-            <p style={{ margin: '0.25rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>Daftar akun admin dari backend.</p>
-          </div>
-          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <button onClick={openCreateModal} style={{ padding: '0.6rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
-              + Tambah User
-            </button>
-            <button onClick={loadUsers} style={{ padding: '0.6rem 1rem', background: '#f8f9fa', color: '#111', border: '1px solid #e9ecef', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
-              Refresh
-            </button>
-          </div>
-        </div>
+      <div className="admin-ui-panel">
+        <AdminPageHeader title="Tim" description="Akun Owner dan Staf yang tersimpan di backend.">
+          <Button type="button" variant="ghost" onClick={loadUsers} disabled={loading}>Refresh</Button>
+          <Button type="button" onClick={event => { dialogOpener.current = event.currentTarget; openCreateModal(); }}>Tambah User</Button>
+        </AdminPageHeader>
 
-        {error && !modalMode && <div style={{ marginBottom: '1rem', padding: '0.8rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold', fontSize: '0.9rem' }}>{error}</div>}
-        {successMessage && <div style={{ marginBottom: '1rem', padding: '0.8rem 1rem', borderRadius: '8px', background: '#d1fae5', color: '#047857', fontWeight: 'bold', fontSize: '0.9rem' }}>{successMessage}</div>}
+        <AdminNotice notice={!modalMode && error ? {...errorNotice(error), announce:false} : successNotice(successMessage)} />
+        <AdminNotice notice={loadError ? errorNotice(users.length ? loadError + ' Daftar terakhir tetap tampil.' : loadError) : null}
+          onAction={loadUsers} busy={loading} />
 
         {loading ? (
-          <div style={{ textAlign: 'center', padding: '3rem', color: '#6c757d' }}>Memuat user...</div>
+          <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--admin-control-muted,#6c757d)' }}>Memuat user...</div>
+         ) : !users.length ? (
+          loadError ? null : <p className="admin-ui-empty" role="status">Belum ada anggota tim.</p>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-              <thead>
-                <tr style={{ borderBottom: '2px solid #e9ecef', color: '#6c757d', fontSize: '0.85rem', textTransform: 'uppercase' }}>
-                  <th style={{ padding: '1rem 0.75rem' }}>User ID</th>
-                  <th style={{ padding: '1rem 0.75rem' }}>Email</th>
-                  <th style={{ padding: '1rem 0.75rem' }}>Role</th>
-                  <th style={{ padding: '1rem 0.75rem' }}>Created</th>
-                  <th style={{ padding: '1rem 0.75rem' }}>Updated</th>
-                  <th style={{ padding: '1rem 0.75rem', textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map(user => (
-                  <tr key={user.id} style={{ borderBottom: '1px solid #f1f3f5' }}>
-                    <td style={{ padding: '1rem 0.75rem', fontFamily: 'monospace', fontSize: '0.85rem' }}>{user.id}</td>
-                    <td style={{ padding: '1rem 0.75rem', color: '#111', fontWeight: 'bold' }}>{user.email}</td>
-                    <td style={{ padding: '1rem 0.75rem' }}>
-                      <span style={{ padding: '0.25rem 0.6rem', borderRadius: '8px', background: user.role === 'owner' ? '#dbeafe' : '#f3f4f6', color: user.role === 'owner' ? '#1d4ed8' : '#374151', fontWeight: 'bold', fontSize: '0.8rem' }}>
+          <div className="admin-table-scroll admin-ui-table" role="region" tabIndex={0} aria-label="Daftar anggota tim">
+            <Table bare style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+              <TableHeader>
+                <TableRow style={{ borderBottom: '2px solid var(--admin-control-border,#e9ecef)', color: 'var(--admin-control-muted,#6c757d)', fontSize: '0.85rem', textTransform: 'uppercase' }}>
+                  <AdminNumberHead />
+                  <TableHead style={{ padding: '1rem 0.75rem' }}>User ID</TableHead>
+                  <TableHead style={{ padding: '1rem 0.75rem' }}>Email</TableHead>
+                  <TableHead style={{ padding: '1rem 0.75rem' }}>Role</TableHead>
+                  <TableHead style={{ padding: '1rem 0.75rem' }}>Created</TableHead>
+                  <TableHead style={{ padding: '1rem 0.75rem' }}>Updated</TableHead>
+                  <TableHead style={{ padding: '1rem 0.75rem', textAlign: 'right' }}>Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {users.map((user, index) => (
+                  <TableRow key={user.id} style={{ borderBottom: '1px solid var(--admin-control-border,#f1f3f5)' }}>
+                    <AdminNumberCell index={index} />
+                    <TableCell style={{ padding: '1rem 0.75rem', fontFamily: 'monospace', fontSize: '0.85rem' }}>{user.id}</TableCell>
+                    <TableCell style={{ padding: '1rem 0.75rem', color: 'var(--admin-surface-fg,#111)', fontWeight: 'bold' }}>{user.email}</TableCell>
+                    <TableCell style={{ padding: '1rem 0.75rem' }}>
+                      <span style={{ padding: '0.25rem 0.6rem', borderRadius: '8px', background: user.role === 'owner' ? 'var(--admin-info-bg,#dbeafe)' : 'var(--admin-control-secondary,#f3f4f6)', color: user.role === 'owner' ? 'var(--admin-info-text,#1d4ed8)' : 'var(--admin-surface-fg,#374151)', fontWeight: 'bold', fontSize: '0.8rem' }}>
                         {user.role}
                       </span>
-                    </td>
-                    <td style={{ padding: '1rem 0.75rem', color: '#6c757d' }}>{formatDateTime(user.createdAt)}</td>
-                    <td style={{ padding: '1rem 0.75rem', color: '#6c757d' }}>{formatDateTime(user.updatedAt)}</td>
-                    <td style={{ padding: '1rem 0.75rem', textAlign: 'right' }}>
+                    </TableCell>
+                    <TableCell style={{ padding: '1rem 0.75rem', color: 'var(--admin-control-muted,#6c757d)' }}>{formatDateTime(user.createdAt)}</TableCell>
+                    <TableCell style={{ padding: '1rem 0.75rem', color: 'var(--admin-control-muted,#6c757d)' }}>{formatDateTime(user.updatedAt)}</TableCell>
+                    <TableCell style={{ padding: '1rem 0.75rem', textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: '0.5rem' }}>
-                        <button
+                        <Button
                           type="button"
-                          onClick={() => startEditUser(user)}
-                          style={{ padding: '0.45rem 0.75rem', borderRadius: '7px', border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', cursor: 'pointer', fontWeight: 'bold' }}
+                          onClick={event => { dialogOpener.current = event.currentTarget; startEditUser(user); }}
+                          style={{ padding: '0.45rem 0.75rem', borderRadius: '7px', border: '1px solid var(--admin-info-line,#bfdbfe)', background: 'var(--admin-info-bg,#eff6ff)', color: 'var(--admin-info-text,#1d4ed8)', cursor: 'pointer', fontWeight: 'bold' }}
                         >
                           Edit
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
-                          onClick={() => startDeleteUser(user)}
-                          style={{ padding: '0.45rem 0.75rem', borderRadius: '7px', border: '1px solid #fecaca', background: '#fee2e2', color: '#dc2626', cursor: 'pointer', fontWeight: 'bold' }}
+                          onClick={event => { dialogOpener.current = event.currentTarget; startDeleteUser(user); }}
+                          style={{ padding: '0.45rem 0.75rem', borderRadius: '7px', border: '1px solid var(--admin-error-line,#fecaca)', background: 'var(--admin-error-bg,#fee2e2)', color: 'var(--admin-control-danger,#dc2626)', cursor: 'pointer', fontWeight: 'bold' }}
                         >
                           Delete
-                        </button>
+                        </Button>
                       </div>
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         )}
       </div>
 
       {modalMode && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem', background: 'rgba(17, 24, 39, 0.55)' }}
-        >
-          <div style={{ width: 'min(520px, 100%)', background: 'white', borderRadius: '8px', border: '1px solid #e5e7eb', boxShadow: '0 24px 70px rgba(0,0,0,0.25)', padding: '1.5rem' }}>
+        <AdminDialog key={modalMode} labelId="admin-team-dialog-title" title={modalMode === 'create' ? 'Tambah Admin User' : modalMode === 'edit' ? 'Edit Admin User' : 'Hapus Admin User'} opener={dialogOpener}
+          onDismiss={closeUserModal} dismissDisabled={saving || updating || deleting}>
             {modalMode === 'create' && (
               <form onSubmit={handleSubmit}>
                 <div style={{ marginBottom: '1.25rem' }}>
-                  <h2 style={{ margin: 0, color: '#111' }}>Tambah Admin User</h2>
-                  <p style={{ margin: '0.35rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>Buat akun owner atau staff baru.</p>
+                  <h2 id="admin-team-dialog-title">Tambah Admin User</h2>
+                  <p style={{ margin: '0.35rem 0 0', color: 'var(--admin-control-muted,#6c757d)', fontSize: '0.9rem' }}>Buat akun owner atau staff baru.</p>
                 </div>
 
-                <div style={{ display: 'grid', gap: '1rem' }}>
+                <fieldset className="admin-ui-form-fields" disabled={saving}>
                   <div>
-                    <label style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: '#495057', fontSize: '0.85rem' }}>Email</label>
-                    <input
+                    <label htmlFor="admin-team-email" style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.85rem' }}>Email</label>
+                    <AdminInput id="admin-team-email" data-admin-dialog-focus
                       type="email"
                       name="email"
                       value={form.email}
                       onChange={handleChange}
                       placeholder="staff@urbanmenphoto.com"
                       required
-                      style={{ width: '100%', padding: '0.85rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '0.95rem' }}
+                      className="admin-ui-input w-full"
                     />
                   </div>
                   <div>
-                    <label style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: '#495057', fontSize: '0.85rem' }}>Password</label>
-                    <input
+                    <label htmlFor="admin-team-password" style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.85rem' }}>Password</label>
+                    <AdminInput id="admin-team-password"
                       type="password"
                       name="password"
                       value={form.password}
@@ -4884,32 +4342,32 @@ function AdminUsersTab({ adminToken }) {
                       placeholder="Minimal 10 karakter"
                       minLength={10}
                       required
-                      style={{ width: '100%', padding: '0.85rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '0.95rem' }}
+                      className="admin-ui-input w-full"
                     />
                   </div>
                   <div>
-                    <label style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: '#495057', fontSize: '0.85rem' }}>Role</label>
-                    <select
+                    <label htmlFor="admin-team-role" style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.85rem' }}>Role</label>
+                    <AdminNativeSelect id="admin-team-role"
                       name="role"
                       value={form.role}
                       onChange={handleChange}
-                      style={{ width: '100%', padding: '0.85rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '0.95rem', background: 'white' }}
+                      className="admin-ui-input w-full"
                     >
                       <option value="staff">Staff</option>
                       <option value="owner">Owner</option>
-                    </select>
+                    </AdminNativeSelect>
                   </div>
-                </div>
+                </fieldset>
 
-                {error && <div style={{ marginTop: '1rem', padding: '0.8rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold', fontSize: '0.9rem' }}>{error}</div>}
+                <AdminNotice notice={errorNotice(error)} />
 
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.5rem' }}>
-                  <button type="button" onClick={closeUserModal} disabled={saving} style={{ padding: '0.75rem 1rem', background: '#f8f9fa', color: '#111', border: '1px solid #e9ecef', borderRadius: '8px', cursor: saving ? 'not-allowed' : 'pointer', fontWeight: 'bold' }}>
+                <div className="admin-ui-actions admin-ui-actions-end mt-4">
+                  <Button type="button" onClick={closeUserModal} disabled={saving} variant="outline">
                     Batal
-                  </button>
-                  <button type="submit" disabled={saving} style={{ padding: '0.75rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: saving ? 'not-allowed' : 'pointer', fontWeight: 'bold' }}>
+                  </Button>
+                  <Button type="submit" disabled={saving}>
                     {saving ? 'Menyimpan...' : 'Tambah User'}
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
@@ -4917,44 +4375,44 @@ function AdminUsersTab({ adminToken }) {
             {modalMode === 'edit' && editingUser && (
               <form onSubmit={handleUpdateUser}>
                 <div style={{ marginBottom: '1.25rem' }}>
-                  <h2 style={{ margin: 0, color: '#111' }}>Edit User</h2>
-                  <p style={{ margin: '0.35rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>{editingUser.email}</p>
+                  <h2 id="admin-team-dialog-title">Edit User</h2>
+                  <p style={{ margin: '0.35rem 0 0', color: 'var(--admin-control-muted,#6c757d)', fontSize: '0.9rem' }}>{editingUser.email}</p>
                 </div>
 
-                <div style={{ display: 'grid', gap: '1rem' }}>
+                <fieldset className="admin-ui-form-fields" disabled={updating}>
                   <div>
-                    <label style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: '#495057', fontSize: '0.85rem' }}>Password Baru</label>
-                    <input
+                    <label htmlFor="admin-team-next-password" style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.85rem' }}>Password Baru</label>
+                    <AdminInput id="admin-team-next-password" data-admin-dialog-focus
                       type="password"
                       value={editForm.password}
                       onChange={(event) => setEditForm(prev => ({ ...prev, password: event.target.value }))}
                       placeholder="Kosongkan jika tidak diganti"
                       minLength={editForm.password ? 10 : undefined}
-                      style={{ width: '100%', padding: '0.85rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '0.95rem' }}
+                      className="admin-ui-input w-full"
                     />
                   </div>
                   <div>
-                    <label style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: '#495057', fontSize: '0.85rem' }}>Role</label>
-                    <select
+                    <label htmlFor="admin-team-edit-role" style={{ display: 'block', marginBottom: '0.4rem', fontWeight: 'bold', color: 'var(--admin-surface-fg,#495057)', fontSize: '0.85rem' }}>Role</label>
+                    <AdminNativeSelect id="admin-team-edit-role"
                       value={editForm.role}
                       onChange={(event) => setEditForm(prev => ({ ...prev, role: event.target.value }))}
-                      style={{ width: '100%', padding: '0.85rem', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '0.95rem', background: 'white' }}
+                      className="admin-ui-input w-full"
                     >
                       <option value="staff">Staff</option>
                       <option value="owner">Owner</option>
-                    </select>
+                    </AdminNativeSelect>
                   </div>
-                </div>
+                </fieldset>
 
-                {error && <div style={{ marginTop: '1rem', padding: '0.8rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold', fontSize: '0.9rem' }}>{error}</div>}
+                <AdminNotice notice={errorNotice(error)} />
 
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.5rem' }}>
-                  <button type="button" onClick={closeUserModal} disabled={updating} style={{ padding: '0.75rem 1rem', background: '#f8f9fa', color: '#111', border: '1px solid #e9ecef', borderRadius: '8px', cursor: updating ? 'not-allowed' : 'pointer', fontWeight: 'bold' }}>
+                <div className="admin-ui-actions admin-ui-actions-end mt-4">
+                  <Button type="button" onClick={closeUserModal} disabled={updating} variant="outline">
                     Batal
-                  </button>
-                  <button type="submit" disabled={updating} style={{ padding: '0.75rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: updating ? 'not-allowed' : 'pointer', fontWeight: 'bold' }}>
+                  </Button>
+                  <Button type="submit" disabled={updating}>
                     {updating ? 'Menyimpan...' : 'Simpan Edit'}
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
@@ -4962,44 +4420,47 @@ function AdminUsersTab({ adminToken }) {
             {modalMode === 'delete' && deletingUser && (
               <div>
                 <div style={{ marginBottom: '1.25rem' }}>
-                  <h2 style={{ margin: 0, color: '#111' }}>Delete User</h2>
-                  <p style={{ margin: '0.35rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>
+                  <h2 id="admin-team-dialog-title">Delete User</h2>
+                  <p style={{ margin: '0.35rem 0 0', color: 'var(--admin-control-muted,#6c757d)', fontSize: '0.9rem' }}>
                     Hapus admin user <strong>{deletingUser.email}</strong>? Tindakan ini tidak bisa dibatalkan.
                   </p>
                 </div>
 
-                {error && <div style={{ marginTop: '1rem', padding: '0.8rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold', fontSize: '0.9rem' }}>{error}</div>}
+                <AdminNotice notice={errorNotice(error)} />
 
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.5rem' }}>
-                  <button type="button" onClick={closeUserModal} style={{ padding: '0.75rem 1rem', background: '#f8f9fa', color: '#111', border: '1px solid #e9ecef', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
+                <div className="admin-ui-actions admin-ui-actions-end mt-4">
+                  <Button type="button" data-admin-dialog-focus onClick={closeUserModal} variant="outline" disabled={deleting}>
                     Batal
-                  </button>
-                  <button type="button" onClick={handleDeleteUser} style={{ padding: '0.75rem 1rem', background: '#dc2626', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
-                    Delete User
-                  </button>
+                  </Button>
+                  <Button type="button" onClick={handleDeleteUser} variant="outline" className="admin-ui-danger" disabled={deleting}>
+                    {deleting ? 'Menghapus…' : 'Delete User'}
+                  </Button>
                 </div>
               </div>
             )}
-          </div>
-        </div>
+        </AdminDialog>
       )}
     </div>
   );
 }
 
 export default function AdminDashboard() {
-  const [isAuthenticated, setIsAuthenticated] = useState(() => !!(typeof window !== 'undefined' && window.localStorage.getItem(ADMIN_TOKEN_KEY)));
+  return <AdminTheme><AdminDashboardContent /></AdminTheme>;
+}
+
+function AdminDashboardContent() {
+  const [adminToken, setAdminToken] = useState(() => {
+    try { return window.localStorage.getItem(ADMIN_TOKEN_KEY) || ''; } catch { return ''; }
+  });
+  const [isAuthenticated, setIsAuthenticated] = useState(Boolean(adminToken));
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [requires2FA, setRequires2FA] = useState(false);
   const [otpCode, setOtpCode] = useState('');
-  const [adminToken, setAdminToken] = useState(() => (typeof window !== 'undefined' && window.localStorage.getItem(ADMIN_TOKEN_KEY)) || '');
-  const [adminUser, setAdminUser] = useState(() => {
-    if (typeof window === 'undefined') return null;
-    const savedUser = window.localStorage.getItem(ADMIN_USER_KEY);
-    if (!savedUser) return null;
-    try { return JSON.parse(savedUser); } catch { return null; }
-  });
+  const [adminUser, setAdminUser] = useState(null);
+  const [verifiedToken, setVerifiedToken] = useState('');
+  const [authCheckError, setAuthCheckError] = useState('');
+  const [authCheckRetry, setAuthCheckRetry] = useState(0);
   const [error, setError] = useState('');
   const [sessionNotice, setSessionNotice] = useState('');
 
@@ -5021,7 +4482,7 @@ export default function AdminDashboard() {
           setIsAuthenticated(true);
         }
       } catch (err) {
-        setError('Login Google gagal: ' + err.message);
+        setError('Login dengan Google belum berhasil. Coba lagi atau masuk dengan email Admin.');
       }
     };
 
@@ -5035,7 +4496,7 @@ export default function AdminDashboard() {
       if (btnContainer) {
         window.google.accounts.id.renderButton(
           btnContainer,
-          { theme: 'outline', size: 'large', width: 300 }
+          { theme: 'outline', size: 'large', width: String(Math.min(300, btnContainer.clientWidth || 240)) }
         );
       }
     };
@@ -5054,38 +4515,80 @@ export default function AdminDashboard() {
 
   const [showNotificationMenu, setShowNotificationMenu] = useState(false);
   const [activeTab, setActiveTab] = useState(getAdminTabFromPath);
+  const [paymentPanel, setPaymentPanel] = useState(getPaymentPanel);
+  const [operationsPanel,setOperationsPanel] = useState(getOperationsPanel);
+  const [linkedId,setLinkedId] = useState(linkedSessionFromPath);
+  const [supportMode,setSupportMode] = useState(isSessionSupportSearch);
+  const [scopedDraftId,setScopedDraftId] = useState(localDraftFromLocation);
+  const supportOrigin = useRef(null);
+  const draftOrigin = useRef(null);
+  const focusSupportRow = useRef(null);
+  // Keep only the selected reference in memory. A refresh/new tab is a standalone, authenticated detail.
+  const [linkedOrigin,setLinkedOrigin] = useState(null);
+  const handoffNumber = useRef(0);
   const [selectedProjectId, setSelectedProjectId] = useState(null);
 
   const adminMenuRef = useRef(null);
 
   const [sessions, setSessions] = useState([]);
+  const [reportScope,setReportScope]=useState(()=>defaultReportScope(new Date()));
+  const [sourceErrors, setSourceErrors] = useState([]);
+  const [dataTab, setDataTab] = useState('');
   const [loading, setLoading] = useState(false);
+  const dataRequest = useRef(0);
+  const [galleryQuery, setGalleryQuery] = useState('');
+  const [galleryStatus, setGalleryStatus] = useState('');
   const [sessionDetail, setSessionDetail] = useState(null);
+  const detailRequest = useRef(0);
+  const galleryDialogOpener = useRef(null);
+  const sessionDeleteOpener = useRef(null);
+  const sessionDeleteBusy = useRef(false);
+  const [sessionDelete, setSessionDelete] = useState(null);
+  const [sessionDeleting, setSessionDeleting] = useState(false);
+  const [sessionDeleteError, setSessionDeleteError] = useState('');
+  const [sessionFeedback, setSessionFeedback] = useState(null);
+  const galleryScope = useRef(0);
   const [sessionDetailLoading, setSessionDetailLoading] = useState(false);
   const [sessionDetailError, setSessionDetailError] = useState('');
   const [galleryPage, setGalleryPage] = useState(1);
   const [galleryPageSize, setGalleryPageSize] = useState(10);
-  const visibleMenuItems = adminUser?.role === 'staff'
-    ? MENU_ITEMS.filter(item => STAFF_ALLOWED_MENUS.has(item.id))
-    : MENU_ITEMS;
+  const verified = Boolean(adminUser && adminToken && verifiedToken === adminToken);
+  const isOwner = verified && adminUser.role === 'owner';
+  const visibleMenuItems = isOwner ? MENU_ITEMS : MENU_ITEMS.filter(item => STAFF_ALLOWED_MENUS.has(item.id));
+  const homeTab = isOwner ? 'overview' : 'operations';
+  const currentTab = visibleMenuItems.some(item => item.id === activeTab) ? activeTab : homeTab;
+  const financeActive=verified && (currentTab==='overview' || currentTab==='reports');
+  const reportLedger=useAdminReportRows(financeActive,adminToken,'payments');
+  const reportLookup=useAdminReportRows(financeActive && !!reportScope.query,adminToken,'sessions',reportScope.query);
+  const isLinkedSession = currentTab === 'gallery' && linkedId !== null;
+  const hasPaymentReturn = isLinkedSession && !supportMode && verified && linkedOrigin?.sessionId === linkedId &&
+    linkedOrigin?.entry === window.history.state?.jiwaluPaySession;
   const sidebarGroups = [
-    { label: 'OPERASI', ids: ['overview', 'projects', 'transaction', 'gallery', 'booth_health'] },
-    { label: 'APLIKASI', ids: ['filters', 'frame_photo', 'frame_gif', 'voucher'] },
-    { label: 'AKUN', ids: ['profile', 'wallet', 'payment_key', 'admin_users'] },
+    { label: 'Operasional', ids: ['overview', 'operations', 'gallery', 'kiosks', 'projects'] },
+    { label: 'Aset', ids: ['frame_photo', 'filters', 'frame_gif', 'voucher'] },
+    { label: 'Bisnis', ids: ['payments', 'reports', 'wallet', 'payment_key'] },
+    { label: 'Akun', ids: ['profile', 'admin_users', 'audit_logs'] },
   ].map((group) => ({
     ...group,
     items: group.ids.map((id) => visibleMenuItems.find((item) => item.id === id)).filter(Boolean),
   })).filter((group) => group.items.length > 0);
   const sidebarLabels = {
-    overview: 'Analitik',
-    booth_health: 'Perangkat',
+    overview: 'Beranda',
+    operations: 'Operasional',
+    gallery: 'Sesi & Galeri',
+    kiosk: 'Setelan booth',
+    reports: 'Laporan',
+    audit_logs: 'Audit',
     filters: 'Filter',
     frame_photo: 'Bingkai',
-    frame_gif: 'Bingkai GIF',
+    frame_gif: 'Frame GIF',
     profile: 'Profil',
     admin_users: 'Tim',
     payments: 'Pembayaran',
     payment_key: 'API Payment',
+    recovery: 'Pemulihan lokal',
+    storage: 'Penyimpanan',
+    messages: 'Riwayat pengiriman',
   };
 
   const clearAdminSession = (message = '') => {
@@ -5095,26 +4598,148 @@ export default function AdminDashboard() {
     setIsAuthenticated(false);
     setAdminToken('');
     setAdminUser(null);
+    setVerifiedToken('');
+    setLinkedOrigin(null);
+    supportOrigin.current = draftOrigin.current = focusSupportRow.current = null;
+    dataRequest.current += 1;
     setSessions([]);
+    setReportScope(defaultReportScope(new Date()));
+    setSourceErrors([]);
+    setDataTab('');
+    setLoading(false);
+    detailRequest.current += 1;
+    setSessionDetail(null);
     setSessionNotice(message);
   };
 
   useEffect(() => {
-    if (!isAuthenticated || visibleMenuItems.some(item => item.id === activeTab)) return;
-    const fallbackTab = visibleMenuItems[0]?.id || 'overview';
-    setActiveTab(fallbackTab);
-    window.history.replaceState({}, '', getAdminPath(fallbackTab));
-  }, [isAuthenticated, adminUser?.role, activeTab]);
+    if (!verified || currentTab === activeTab || activeTab === 'landing') return;
+    setActiveTab(currentTab);
+    window.history.replaceState({}, '', getAdminPath(currentTab, isOwner));
+  }, [verified, currentTab, activeTab, isOwner]);
 
   useEffect(() => {
-    const handlePopState = () => setActiveTab(getAdminTabFromPath());
+    const normalizeGifBookmark = () => {
+      if (isOwner && isRetiredGifCollectionPath(window.location.pathname)) {
+        // Replace only this history entry. Old routes cannot open an edit
+        // dialog via a stale query or fall through to the retired workspace.
+        window.history.replaceState({},'',GIF_LIST_PATH);
+      }
+    };
+    const normalizeDeviceBookmark = () => {
+      if(verified && legacyDevicePath()) window.history.replaceState(window.history.state,'',operationsPanelUrl('perangkat'));
+    };
+    normalizeGifBookmark();
+    normalizeDeviceBookmark();
+    const handlePopState = () => {
+      normalizeGifBookmark();normalizeDeviceBookmark();
+      setOperationsPanel(getOperationsPanel());
+      const next = getPaymentPanel();
+      if (legacyPaymentPath()) window.history.replaceState(window.history.state,'',paymentPanelUrl(next));
+      const tab = getAdminTabFromPath();
+      const target = linkedSessionFromPath();
+      setLinkedId(target);
+      setSupportMode(target !== null && isSessionSupportSearch());
+      setScopedDraftId(localDraftFromLocation());
+      if (tab !== 'payments' && !(tab === 'gallery' && target !== null)) setLinkedOrigin(null);
+      setSelectedProjectId(null); setActiveTab(tab); setPaymentPanel(next);
+    };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [isOwner,verified]);
 
-  const navigateToTab = (tab) => {
+  useEffect(() => {
+    if (currentTab === 'gallery' && verified && !isLinkedSession) return;
+    detailRequest.current += 1;
+    setSessionDetail(null);
+    setSessionDelete(null);
+    setSessionFeedback(null);
+    galleryScope.current += 1;
+  }, [currentTab, verified, isLinkedSession]);
+
+  useEffect(() => {
+    if (verified && currentTab === 'payments' && legacyPaymentPath()) {
+      window.history.replaceState(window.history.state,'',paymentPanelUrl('riwayat'));
+    }
+  },[verified,currentTab]);
+
+  const selectPaymentPanel = (next) => {
+    if (next !== 'riwayat' && next !== 'transaksi') return;
+    const destination = paymentPanelUrl(next);
+    if (destination !== window.location.pathname + window.location.search + window.location.hash) {
+      window.history.pushState({},'',destination);
+    }
+    setPaymentPanel(next);
+  };
+
+  const selectOperationsPanel = next => {
+    if (!verified || currentTab!=='operations' || !['ringkasan','perangkat'].includes(next)) return;
+    const url=operationsPanelUrl(next);
+    if (window.location.pathname+window.location.search+window.location.hash!==url) window.history.pushState({},'',url);
+    setOperationsPanel(next);
+  };
+
+  const navigateToTab = (tab, project = null) => {
+    if (!verified || !visibleMenuItems.some(item => item.id === tab)) return;
+    setSelectedProjectId(project);
+    if(tab==='operations') setOperationsPanel('ringkasan');
+    setLinkedOrigin(null);setLinkedId(null);setSupportMode(false);setScopedDraftId(null);
+    supportOrigin.current = draftOrigin.current = focusSupportRow.current = null;
+    if (tab === 'payments' && currentTab === 'payments') selectPaymentPanel('transaksi');
+    else if (window.location.pathname + window.location.search !== getAdminPath(tab, isOwner)) {
+      window.history.pushState({}, '', getAdminPath(tab, isOwner));
+      if (tab === 'payments') setPaymentPanel('transaksi');
+    }
     setActiveTab(tab);
-    window.history.pushState({}, '', getAdminPath(tab));
+  };
+
+  const openLinkedFromPayment = payment => {
+    const path = sessionDetailHref(payment?.sessionId);
+    if (!verified || currentTab !== 'payments' || !path || !visibleMenuItems.some(item => item.id === 'gallery')) return false;
+    const entry = ++handoffNumber.current;
+    window.history.pushState({jiwaluPaySession:entry},'',path);
+    setLinkedOrigin({sessionId:payment.sessionId,paymentId:payment.id,entry});
+    setLinkedId(payment.sessionId);setSupportMode(false);setActiveTab('gallery');
+    return true;
+  };
+
+  const openSessionSupport = id => {
+    const path = sessionSupportHref(id);
+    if (!verified || currentTab !== 'gallery' || isLinkedSession || !path) return;
+    const entry = ++handoffNumber.current;
+    window.history.pushState({jiwaluSessionSupport:entry},'',path);
+    supportOrigin.current = {id,entry};
+    focusSupportRow.current = id;
+    setLinkedOrigin(null);setLinkedId(id);setSupportMode(true);
+  };
+
+  const openScopedDraft = id => {
+    const path = localDraftHref(id);
+    if (!verified || !isLinkedSession || !supportMode || linkedId !== id || !path) return;
+    const entry = ++handoffNumber.current;
+    window.history.pushState({jiwaluScopedDraft:entry},'',path);
+    draftOrigin.current = {id,entry};
+    setLinkedId(null);setSupportMode(false);setScopedDraftId(id);setActiveTab('recovery');
+  };
+
+  const returnFromSupport = () => {
+    if (supportOrigin.current?.id === linkedId && supportOrigin.current.entry === window.history.state?.jiwaluSessionSupport) {
+      focusSupportRow.current = linkedId;
+      window.history.back();
+      return;
+    }
+    navigateToTab('gallery');
+  };
+
+  const returnFromScopedDraft = () => {
+    const path = sessionSupportHref(scopedDraftId);
+    if (!path) { navigateToTab('gallery'); return; }
+    if (draftOrigin.current?.id === scopedDraftId && draftOrigin.current.entry === window.history.state?.jiwaluScopedDraft) {
+      window.history.back();
+      return;
+    }
+    window.history.replaceState({},'',path);
+    setScopedDraftId(null);setLinkedId(scopedDraftId);setSupportMode(true);setActiveTab('gallery');
   };
 
   useEffect(() => {
@@ -5148,42 +4773,30 @@ export default function AdminDashboard() {
   }, [isAuthenticated]);
 
   useEffect(() => {
-    const savedToken = localStorage.getItem(ADMIN_TOKEN_KEY);
-    const savedUser = localStorage.getItem(ADMIN_USER_KEY);
-    const savedExpiresAt = localStorage.getItem(ADMIN_EXPIRES_KEY);
-    if (!savedToken) return;
-    if (savedExpiresAt && new Date(savedExpiresAt).getTime() <= Date.now()) {
+    if (!isAuthenticated || !adminToken) return;
+    const expires = localStorage.getItem(ADMIN_EXPIRES_KEY);
+    if (expires && new Date(expires).getTime() <= Date.now()) {
       clearAdminSession('Sesi admin habis. Silakan login ulang.');
       return;
     }
-
-    setAdminToken(savedToken);
-    setIsAuthenticated(true);
-    if (savedUser) {
-      try {
-        setAdminUser(JSON.parse(savedUser));
-      } catch {
-        setAdminUser({ email: 'admin', role: 'owner' });
-      }
-    } else {
-      setAdminUser({ email: 'admin', role: 'owner' });
-    }
-
-    backendRequest('/api/admin/auth/me', savedToken)
-      .then((user) => {
-        setIsAuthenticated(true);
+    const controller = new AbortController();
+    setAuthCheckError('');
+    backendRequest('/api/admin/auth/me', adminToken, {signal:controller.signal, cache:'no-store', redirect:'error'})
+      .then(user => {
+        if (controller.signal.aborted) return;
+        if (!['owner', 'staff'].includes(user?.role)) throw new Error('invalid role');
         setAdminUser(user);
-        localStorage.setItem(ADMIN_USER_KEY, JSON.stringify(user));
-        fetchSessions(savedToken);
+        setVerifiedToken(adminToken);
+        try { localStorage.setItem(ADMIN_USER_KEY, JSON.stringify(user)); } catch { /* validated in memory */ }
       })
-      .catch((err) => {
-        if (err.status === 401) {
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        if (error.status === 401) {
           clearAdminSession('Sesi admin tidak valid. Silakan login ulang.');
-          return;
-        }
-        setSessionNotice('Admin tetap login dari sesi tersimpan. Backend belum bisa divalidasi, coba refresh data jika koneksi sudah normal.');
+        } else setAuthCheckError('Sesi admin belum bisa diverifikasi. Periksa koneksi lalu coba lagi.');
       });
-  }, []);
+    return () => controller.abort();
+  }, [isAuthenticated, adminToken, authCheckRetry]);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -5216,7 +4829,7 @@ export default function AdminDashboard() {
       setError('');
       setLoginPassword('');
     } catch (err) {
-      setError(err.message || 'Login gagal.');
+      setError('Tidak bisa masuk. Periksa email, kata sandi, dan koneksi lalu coba lagi.');
       setLoginPassword('');
     }
   };
@@ -5244,7 +4857,7 @@ export default function AdminDashboard() {
       setOtpCode('');
       setRequires2FA(false);
     } catch (err) {
-      setError(err.message || 'OTP tidak valid atau sudah kadaluarsa.');
+      setError('Kode belum terverifikasi. Periksa kode dan koneksi lalu coba lagi.');
       setOtpCode('');
     }
   };
@@ -5255,7 +4868,7 @@ export default function AdminDashboard() {
       try {
         await backendRequest('/api/admin/auth/logout', token, { method: 'POST' });
       } catch (err) {
-        console.warn('Logout request failed:', err);
+        console.warn('Admin logout request could not be confirmed.');
       }
     }
     clearAdminSession('');
@@ -5264,161 +4877,182 @@ export default function AdminDashboard() {
   };
 
   const fetchSessions = async (token = adminToken) => {
-    if (!token) return;
+    if (!token || token !== verifiedToken) return;
+    const check = ++dataRequest.current;
     setLoading(true);
-    try {
-      const [sessionData, paymentData] = await Promise.all([
-        fetchAllAdminRows('/api/admin/sessions', token),
-        fetchAllAdminRows('/api/admin/payments', token).catch(() => [])
-      ]);
+    setSourceErrors([]);
 
-      let parsedSessions = Array.isArray(sessionData) ? sessionData : [];
-
-      if (Array.isArray(paymentData) && paymentData.length > 0) {
-        const paymentMap = {};
-        paymentData.forEach(p => {
-          if (!paymentMap[p.sessionId] || p.status === 'paid' || p.status === 'settlement' || p.status === 'success') {
-            paymentMap[p.sessionId] = p;
-          }
-        });
-        parsedSessions = parsedSessions.map(session => ({
-          ...session,
-          payment: paymentMap[session.id] || session.payment
-        }));
+    const readRows = async (source, onRows, onDone) => {
+      try {
+        const rows = await fetchAllAdminRows('/api/admin/' + source, token);
+        if (rows.some(row => !row || typeof row.id !== 'string' || !row.id)) throw new Error('Invalid source rows.');
+        if (check === dataRequest.current) onRows(rows);
+      } catch {
+        if (check === dataRequest.current) {
+          setSourceErrors(previous => [...previous, source]);
+        }
+      } finally {
+        if (check === dataRequest.current) onDone();
       }
+    };
 
-      setSessions(parsedSessions);
-    } catch (err) {
-      console.error('Error fetching sessions:', err);
-    } finally {
+    // A slow or unavailable payment source must not hold back the session queue.
+    const sessionRead = readRows('sessions', setSessions, () => {
+      setDataTab(currentTab);
       setLoading(false);
-    }
+    });
+    await sessionRead;
   };
 
-  const deleteSession = async (sessionId) => {
-    if (!adminToken || !window.confirm(`Hapus permanen galeri dan file untuk sesi ${sessionId}?`)) {
-      return;
-    }
+  useEffect(() => {
+    if (!verified || isLinkedSession || !['overview', 'gallery', 'statistic'].includes(currentTab)) return;
+    void fetchSessions();
+    return () => { dataRequest.current += 1; };
+  }, [verified, adminToken, currentTab, isLinkedSession]);
+
+  const proposeSessionDelete = (session, opener) => {
+    if (!isOwner || !adminToken || sessionDeleteBusy.current) return;
+    sessionDeleteOpener.current = opener;
+    setSessionDelete({id:session.id, code:session.shortCode || session.id});
+    setSessionDeleteError('');
+    setSessionFeedback(null);
+  };
+
+  const deleteSession = async () => {
+    if (!isOwner || !adminToken || !sessionDelete || sessionDeleteBusy.current) return;
+    const {id:sessionId, code} = sessionDelete;
+    const scope = galleryScope.current;
+    sessionDeleteBusy.current = true;
+    setSessionDeleting(true);
+    setSessionDeleteError('');
     try {
-      await backendRequest(`/api/admin/sessions/${sessionId}`, adminToken, { method: 'DELETE' });
-      setSessions(prev => prev.filter(session => session.id !== sessionId));
+      await backendRequest(`/api/admin/sessions/${encodeURIComponent(sessionId)}`, adminToken, { method:'DELETE', expectedStatus:204 });
+      if (scope !== galleryScope.current) return;
+      setSessions(previous => previous.filter(session => session.id !== sessionId));
+      setSessionDelete(null);
+      setSessionFeedback(successNotice(`Sesi “${code}” berhasil dihapus.`));
     } catch (err) {
-      alert('Gagal menghapus sesi: ' + err.message);
+      if (scope !== galleryScope.current) return;
+      const message = adminErrorText(err, 'Penghapusan sesi belum terkonfirmasi. Periksa daftar sebelum mencoba lagi.');
+      setSessionDeleteError(message);
+      setSessionFeedback({...errorNotice(message), announce:false});
+    } finally {
+      sessionDeleteBusy.current = false;
+      setSessionDeleting(false);
     }
   };
 
-  const openSessionDetail = async (sessionId) => {
+  const openSessionDetail = async (sessionId, opener) => {
     if (!adminToken) return;
+    galleryDialogOpener.current = opener;
+    const request = ++detailRequest.current;
     setSessionDetail({ session: { id: sessionId } });
     setSessionDetailLoading(true);
     setSessionDetailError('');
     try {
-      const detail = await backendRequest(`/api/admin/sessions/${sessionId}`, adminToken);
-      setSessionDetail(detail);
+      const detail = await backendRequest(`/api/admin/sessions/${encodeURIComponent(sessionId)}`, adminToken);
+      if (detail?.session?.id !== sessionId || ['payments','messages','auditLogs'].some(key => detail[key] != null && !Array.isArray(detail[key]))) throw new Error('Invalid session detail.');
+      if (detailRequest.current === request) setSessionDetail(detail);
     } catch (err) {
-      setSessionDetailError(err.message);
+      if (detailRequest.current === request) setSessionDetailError(adminErrorText(err, 'Detail sesi belum dapat dimuat.'));
     } finally {
-      setSessionDetailLoading(false);
+      if (detailRequest.current === request) setSessionDetailLoading(false);
     }
   };
 
-  const galleryTotalPages = Math.max(1, Math.ceil(sessions.length / galleryPageSize));
-  const galleryStartIndex = (galleryPage - 1) * galleryPageSize;
-  const paginatedGallerySessions = sessions.slice(galleryStartIndex, galleryStartIndex + galleryPageSize);
+  const galleryNeedle = galleryQuery.trim().toLowerCase();
+  const filteredGallerySessions = sessions.filter(session => {
+    const matches = !galleryNeedle || [session.id, session.shortCode].some(value => String(value || '').toLowerCase().includes(galleryNeedle));
+    const expired = session.status === 'expired' || (Number.isFinite(Date.parse(session.expiresAt)) && Date.parse(session.expiresAt) <= Date.now());
+    return matches && (!galleryStatus || (galleryStatus === 'expired' ? expired : !expired && String(session.status || '').toLowerCase() === galleryStatus));
+  });
+  const galleryList = localPageOf(filteredGallerySessions, galleryPage, galleryPageSize);
+  const { rows:paginatedGallerySessions } = galleryList;
 
   useEffect(() => {
-    if (galleryPage > galleryTotalPages) {
-      setGalleryPage(galleryTotalPages);
-    }
-  }, [galleryPage, galleryTotalPages]);
+    if (galleryPage !== galleryList.page) setGalleryPage(galleryList.page);
+  }, [galleryPage, galleryList.page]);
+
+  useEffect(() => {
+    if (!verified || currentTab !== 'gallery' || isLinkedSession || loading || dataTab !== currentTab || !focusSupportRow.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      const id = focusSupportRow.current;
+      if (!id) return;
+      focusSupportRow.current = null;
+      const main = document.querySelector('.jiwalu-admin-shell main');
+      (main?.querySelector('[data-session-support="' + id + '"]') || main)?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  },[verified,currentTab,isLinkedSession,loading,dataTab,galleryList.page]);
 
   if (!isAuthenticated) {
     return (
-      <div style={{ display: 'grid', placeItems: 'center', minHeight: '100vh', background: '#f8f9fa' }}>
-        <form onSubmit={requires2FA ? handleVerifyOTP : handleLogin} style={{ background: 'white', padding: '3rem', borderRadius: '16px', border: '1px solid #e9ecef', textAlign: 'center', maxWidth: '400px', width: '90%', boxShadow: '0 10px 25px rgba(0,0,0,0.05)' }}>
-          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '1.25rem' }}>
-            <img src={logoLogin} alt="Login Logo" style={{ height: '6rem', width: 'auto', objectFit: 'contain' }} />
+      <main className="admin-sign-in admin-shadcn-scope">
+        <AdminThemeToggle className="admin-sign-in-theme" />
+        <form onSubmit={requires2FA ? handleVerifyOTP : handleLogin} className="admin-sign-in-form">
+          <img src={logoLogin} alt="Jiwalu" />
+          <div>
+            <h1>{requires2FA ? 'Verifikasi akun' : 'Masuk ke Admin'}</h1>
+            <p>{requires2FA ? 'Cek email Anda untuk kode verifikasi 6 digit.' : 'Gunakan akun Jiwalu Photobooth.'}</p>
           </div>
-          <p style={{ color: '#6c757d', marginBottom: '2rem', fontSize: '0.9rem' }}>
-            {requires2FA ? 'Cek email Anda untuk kode verifikasi 6 digit.' : 'Login dengan akun Jiwalu Photobooth.'}
-          </p>
-
-          {sessionNotice && <div style={{ marginBottom: '1rem', padding: '0.75rem 0.9rem', borderRadius: '8px', background: '#fff7ed', color: '#c2410c', fontWeight: '800', fontSize: '0.85rem', textAlign: 'left' }}>{sessionNotice}</div>}
-
+          {sessionNotice && <AdminNotice notice={errorNotice(sessionNotice)} />}
           {!requires2FA ? (
             <>
-              <input
-                type="email"
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                placeholder="example@gmail.com"
-                style={{
-                  width: '100%', padding: '0.9rem 1rem', fontSize: '1rem',
-                  borderRadius: '8px', border: '2px solid #e9ecef', marginBottom: '1rem'
-                }}
-                autoFocus
-              />
-              <input
-                type="password"
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="Password"
-                style={{
-                  width: '100%', padding: '0.9rem 1rem', fontSize: '1rem',
-                  borderRadius: '8px', border: '2px solid #e9ecef', marginBottom: '1rem'
-                }}
-              />
+              <label>Email admin
+                <AdminInput className="admin-ui-input" type="email" autoComplete="username" aria-label="Email admin"
+                  value={loginEmail} onChange={event => setLoginEmail(event.target.value)} autoFocus />
+              </label>
+              <label>Kata sandi admin
+                <AdminInput className="admin-ui-input" type="password" autoComplete="current-password" aria-label="Kata sandi admin"
+                  value={loginPassword} onChange={event => setLoginPassword(event.target.value)} />
+              </label>
             </>
-          ) : (
-            <>
-              <input
-                type="text"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
-                placeholder="Kode 6 Digit"
-                maxLength={6}
-                style={{
-                  width: '100%', padding: '0.9rem 1rem', fontSize: '1.25rem', letterSpacing: '0.2rem', textAlign: 'center',
-                  borderRadius: '8px', border: '2px solid #e9ecef', marginBottom: '1rem'
-                }}
-                autoFocus
-              />
-            </>
-          )}
-
-          {error && <div style={{ color: '#ef4444', marginBottom: '1rem', fontSize: '0.9rem' }}>{error}</div>}
-
-          <button type="submit" style={{ width: '100%', padding: '1rem', background: '#40a3eb', color: 'white', borderRadius: '8px', fontWeight: 'bold', fontSize: '1.1rem', cursor: 'pointer', border: 'none' }}>
-            {requires2FA ? 'Verifikasi OTP' : 'Masuk'}
-          </button>
-
-          {!requires2FA && (
-            <>
-              <div style={{ margin: '1.5rem 0', display: 'flex', alignItems: 'center', color: '#adb5bd', fontSize: '0.9rem' }}>
-                <hr style={{ flex: 1, border: 'none', borderTop: '1px solid #e9ecef' }} />
-                <span style={{ padding: '0 1rem' }}>Atau masuk dengan</span>
-                <hr style={{ flex: 1, border: 'none', borderTop: '1px solid #e9ecef' }} />
-              </div>
-
-              <div id="googleSignInBtn" style={{ display: 'flex', justifyContent: 'center' }}></div>
-            </>
-          )}
-
-          {requires2FA && (
-            <button type="button" onClick={() => { setRequires2FA(false); setOtpCode(''); }} style={{ marginTop: '1rem', background: 'transparent', border: 'none', color: '#6b7280', fontSize: '0.9rem', cursor: 'pointer' }}>
-              Batal
-            </button>
-          )}
+          ) : <label>Kode 6 digit
+            <AdminInput className="admin-ui-input" type="text" inputMode="numeric" autoComplete="one-time-code" aria-label="Kode 6 digit"
+              value={otpCode} onChange={event => setOtpCode(event.target.value)} maxLength={6} autoFocus />
+          </label>}
+          {error && <AdminNotice notice={errorNotice(error)} />}
+          <Button type="submit" className="min-h-11">{requires2FA ? 'Verifikasi OTP' : 'Masuk'}</Button>
+          {!requires2FA && <div className="admin-sign-in-provider">
+            <span>Atau masuk dengan Google</span>
+            <div id="googleSignInBtn"></div>
+          </div>}
+          {requires2FA && <Button type="button" variant="ghost" className="min-h-11"
+            onClick={() => { setRequires2FA(false); setOtpCode(''); }}>Batal</Button>}
         </form>
-      </div>
+      </main>
     );
   }
 
-  // Render Content based on activeTab
+  if (!verified) return <main className="admin-sign-in admin-shadcn-scope">
+    <AdminThemeToggle className="admin-sign-in-theme" />
+    <div className="admin-sign-in-form">
+      <h1>Admin Jiwalu</h1>
+      {authCheckError ? <AdminNotice notice={errorNotice(authCheckError)} onAction={() => setAuthCheckRetry(value => value + 1)} />
+        : <p role="status">Memverifikasi sesi admin…</p>}
+      {authCheckError && <div className="admin-sign-in-actions">
+        <Button type="button" variant="outline" onClick={handleLogout}>Keluar</Button>
+      </div>}
+    </div>
+  </main>;
+
+  // Render only sections allowed by the verified role.
   const renderContent = () => {
-    switch (activeTab) {
+    switch (currentTab) {
+      case 'operations':
+        return <AdminOperations panel={operationsPanel} onPanelChange={selectOperationsPanel} onNavigate={navigateToTab} owner={isOwner} />;
+
       case 'overview':
-        return <AdminOverview sessions={sessions} />;
+        return <AdminOverview sessions={sessions} payments={reportLedger.rows} reportScope={reportScope}
+          onScopeChange={setReportScope} paymentSessions={reportLookup.rows} now={reportLedger.asOf || new Date()}
+          financeAsOf={reportLedger.asOf} onReloadPayments={()=>{reportLedger.retry();if(reportScope.query)reportLookup.retry();}}
+          sourceErrors={reportLedger.failed || (reportScope.query && reportLookup.failed)?[...sourceErrors,'payments']:sourceErrors}
+          loading={loading || dataTab !== currentTab} onOpenReports={()=>navigateToTab('reports')}
+          paymentsLoading={reportLedger.loading || (!!reportScope.query && reportLookup.loading)} onOpenOperations={() => navigateToTab('operations')} onRetry={() => {void fetchSessions();reportLedger.retry();if(reportScope.query)reportLookup.retry();}} onOpenSessions={(event) => {
+            const main = event.currentTarget.closest('main');
+            navigateToTab('gallery');
+            window.requestAnimationFrame(() => main?.focus());
+          }} />;
 
       case 'wallet':
         return <WalletTab adminToken={adminToken} />;
@@ -5426,71 +5060,45 @@ export default function AdminDashboard() {
       case 'profile':
         return <ProfileTab adminUser={adminUser} />;
 
+      case 'kiosks':
       case 'frame_gif':
-        return <FrameGifManager adminToken={adminToken} />;
+        return <AdminKioskDirectory key={currentTab} kind={currentTab === 'kiosks' ? 'kiosk' : 'gif'} adminToken={adminToken} onNavigate={navigateToTab} />;
 
       case 'payment_key':
-        return <PaymentKeyTab adminToken={adminToken} />;
+        return <PaymentKeyTab />;
 
       case 'projects':
         return <ProjectManager
           adminToken={adminToken}
-          onEditProject={(id) => { setSelectedProjectId(id); setActiveTab('kiosk'); }}
-          onStartKiosk={(id) => {
-            setSelectedProjectId(id);
-            setActiveTab('kiosk');
-          }}
+          onEditProject={(id) => navigateToTab('kiosk', id)}
+          owner={isOwner}
         />;
 
       case 'kiosk':
-        return <KioskSettingsTab projectId={selectedProjectId} adminToken={adminToken} onBack={() => { setSelectedProjectId(null); setActiveTab('projects'); }} />;
-
-      case 'booth_health':
-        return <BoothHealthTab adminToken={adminToken} />;
+        return <KioskSettingsTab key={selectedProjectId || 'global'} projectId={selectedProjectId} adminToken={adminToken} backLabel={selectedProjectId ? 'Kembali ke Proyek' : 'Kembali ke Daftar Kiosk'} onBack={() => navigateToTab(selectedProjectId ? 'projects' : 'kiosks')} />;
 
       case 'filters':
-        return <FilterManagementTab adminToken={adminToken} />;
+        return <AdminBoothFilters adminToken={adminToken} />;
 
       case 'recovery':
-        return <RecoveryTab />;
+        return scopedDraftId === null ? <RecoveryTab /> :
+          <AdminSessionSupport key={'draft:' + scopedDraftId} sessionId={scopedDraftId} adminToken={adminToken} showDraft onBack={returnFromScopedDraft} />;
 
       case 'storage':
         return <StorageManagementTab adminToken={adminToken} />;
 
       case 'reports':
-        return <ReportExportTab adminToken={adminToken} adminUser={adminUser} />;
+        return <ReportExportTab adminToken={adminToken} adminUser={adminUser} finance={{scope:reportScope,onApply:setReportScope,ledger:reportLedger,lookup:reportLookup,onBackHome:isOwner?()=>navigateToTab('overview'):undefined}} />;
 
       case 'statistic':
         return <StatisticTab sessions={sessions} />;
 
-      case 'transaction':
-        return <TransactionTab adminToken={adminToken} />;
-
-      case 'payments':
-        return (
-          <BackendListTab
-            title="Payments"
-            description="Status payment utama dari backend."
-            endpoint="/api/admin/payments"
-            adminToken={adminToken}
-            columns={[
-              { key: 'id', label: 'Payment ID', render: row => <span style={{ fontFamily: 'monospace' }}>{String(row.id).slice(0, 18)}...</span> },
-              { key: 'sessionId', label: 'Session ID', render: row => <span style={{ fontFamily: 'monospace' }}>{String(row.sessionId).slice(0, 18)}...</span> },
-              { key: 'provider', label: 'Provider' },
-              { key: 'originalAmount', label: 'Original', render: row => formatCurrency(row.originalAmount || row.amount) },
-              { key: 'discountAmount', label: 'Discount', render: row => <span style={{ color: '#059669', fontWeight: 600 }}>{row.discountAmount ? `- ${formatCurrency(row.discountAmount)}` : '-'}</span> },
-              { key: 'amount', label: 'Final', render: row => <span style={{ fontWeight: 700 }}>{formatCurrency(row.amount)}</span> },
-              { key: 'status', label: 'Status', render: row => <StatusBadge status={row.status} /> },
-              { key: 'createdAt', label: 'Created', render: row => formatDateTime(row.createdAt) },
-            ]}
-          />
-        );
 
       case 'messages':
         return (
-          <BackendListTab
-            title="Delivery Messages"
-            description="Log kirim link email/WhatsApp."
+          <BackendListTab key="messages"
+            title="Riwayat pengiriman"
+            description="Status pengiriman tautan melalui email atau WhatsApp."
             endpoint="/api/admin/messages"
             adminToken={adminToken}
             columns={[
@@ -5505,7 +5113,7 @@ export default function AdminDashboard() {
         );
 
       case 'frame_photo':
-        return <FrameManager adminToken={adminToken} />;
+        return <FrameManager adminToken={adminToken} canManage={isOwner} />;
 
       case 'voucher':
         return <VoucherSettingsTab adminToken={adminToken} />;
@@ -5518,42 +5126,63 @@ export default function AdminDashboard() {
 
       case 'gallery':
         const exportGallerySessions = () => {
-          if (!sessions.length) {
-            alert('Belum ada session/gallery untuk diekspor.');
-            return;
-          }
-          downloadSpreadsheet(`urbanmenphoto_gallery_sessions_${reportDateStamp()}.xls`, sessions, SESSION_EXPORT_COLUMNS);
+          if (!filteredGallerySessions.length) return;
+          try { downloadSpreadsheet(`urbanmenphoto_gallery_sessions_${reportDateStamp()}.xls`, filteredGallerySessions, SESSION_EXPORT_COLUMNS); }
+          catch { setSessionFeedback(errorNotice('File sesi belum bisa disiapkan. Coba ekspor lagi.')); }
         };
         return (
-          <div style={{ background: 'white', padding: '2rem', borderRadius: '8px', border: '1px solid #e9ecef', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', gap: '1rem', flexWrap: 'wrap' }}>
-              <div>
-                <h2 style={{ margin: 0, color: '#111' }}>Customer Gallery Logs</h2>
-                <p style={{ margin: '0.25rem 0 0', color: '#6c757d', fontSize: '0.9rem' }}>{sessions.length} session termuat di halaman admin.</p>
-              </div>
-              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <button onClick={() => fetchSessions()} style={{ padding: '0.5rem 1rem', background: '#f8f9fa', border: '1px solid #e9ecef', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>Refresh</button>
-                <button onClick={exportGallerySessions} style={{ padding: '0.5rem 1rem', background: '#40a3eb', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>Export XLS</button>
-              </div>
-            </div>
+          <div className="admin-ui-panel">
+            <AdminPageHeader title="Sesi & Galeri" description={loading || dataTab !== currentTab
+              ? 'Memuat daftar sesi…' : sourceErrors.includes('sessions') ? 'Daftar belum tersedia.' : `${filteredGallerySessions.length} dari ${sessions.length} sesi.`}>
+              <Button type="button" variant="ghost" disabled={loading} onClick={() => fetchSessions()}>Refresh</Button>
+              <Button type="button" variant="outline" disabled={loading || dataTab !== currentTab || sourceErrors.includes('sessions') || !filteredGallerySessions.length}
+                onClick={exportGallerySessions}>Export XLS</Button>
+            </AdminPageHeader>
 
-            {loading ? (
-              <div style={{ textAlign: 'center', padding: '3rem', color: '#6c757d' }}>Memuat data...</div>
+            <p className="text-sm text-[var(--admin-muted-foreground)]">Untuk sesi dengan hasil yang belum tersedia, pilih Pemulihan sesi pada baris yang sesuai.</p>
+            {!(sessionDelete || sessionDetail) && sessionFeedback && <AdminNotice notice={sessionFeedback} />}
+            {!loading && dataTab === currentTab && sourceErrors.includes('sessions') && <AdminNotice notice={errorNotice(
+              sessions.length ? 'Daftar sesi terbaru belum tersedia. Daftar terakhir tetap tampil.' : 'Daftar sesi tidak bisa dimuat.')}
+              onAction={() => fetchSessions()} busy={loading} />}
+            <div className="admin-session-toolbar">
+              <label className="admin-session-field">Cari ID sesi
+                <AdminInput className="admin-ui-input" type="search" value={galleryQuery}
+                  onChange={event => { setGalleryQuery(event.target.value); setGalleryPage(1); }} placeholder="ID atau kode sesi" />
+              </label>
+              <label className="admin-session-field">Status sesi
+                <AdminNativeSelect className="admin-ui-input" value={galleryStatus}
+                  onChange={event => { setGalleryStatus(event.target.value); setGalleryPage(1); }}>
+                  <option value="">Semua</option>
+                  <option value="created">Dibuat</option>
+                  <option value="paid">Dibayar</option>
+                  <option value="finalized">Selesai</option>
+                  <option value="expired">Kedaluwarsa</option>
+                </AdminNativeSelect>
+              </label>
+            </div>
+            {loading || dataTab !== currentTab ? (
+              <p role="status" className="admin-ui-empty">Memuat data…</p>
+            ) : sourceErrors.includes('sessions') && !sessions.length ? null
+              : !filteredGallerySessions.length && sessions.length > 0 ? (
+              <p role="status" className="admin-ui-empty">Tidak ada sesi yang cocok.</p>
             ) : sessions.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '3rem', color: '#6c757d' }}>Belum ada sesi foto yang tersimpan.</div>
+              <p role="status" className="admin-ui-empty">Belum ada sesi foto yang tersimpan.</p>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-                  <thead>
-                    <tr style={{ borderBottom: '2px solid #e9ecef', color: '#6c757d', fontSize: '0.9rem', textTransform: 'uppercase' }}>
-                      <th style={{ padding: '1rem 0' }}>Session ID</th>
-                      <th style={{ padding: '1rem 0' }}>Time</th>
-                      <th style={{ padding: '1rem 0' }}>Preview</th>
-                      <th style={{ padding: '1rem 0', textAlign: 'right' }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {paginatedGallerySessions.map(s => {
+              <div className="admin-session-queue">
+                <div className="admin-table-scroll admin-ui-table admin-session-ledger" role="region" tabIndex={0} aria-label="Daftar sesi dan galeri">
+                  <Table bare role="table" aria-label="Sesi foto">
+                    <TableHeader role="rowgroup">
+                      <TableRow role="row">
+                        <AdminNumberHead role="columnheader" />
+                        <TableHead role="columnheader" scope="col">Sesi</TableHead>
+                        <TableHead role="columnheader" scope="col">Waktu</TableHead>
+                        <TableHead role="columnheader" scope="col">Status / masa aktif</TableHead>
+                        <TableHead role="columnheader" scope="col">Pratinjau</TableHead>
+                        <TableHead role="columnheader" scope="col" className="admin-session-action-head">Aksi</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody role="rowgroup">
+                    {paginatedGallerySessions.map((s, index) => {
                       const imageList = Array.from(new Set([
                         s.animatedImage?.url,
                         s.finalImage?.url,
@@ -5563,55 +5192,42 @@ export default function AdminDashboard() {
                       const previews = imageList.slice(0, 3);
 
                       return (
-                        <tr key={s.id} style={{ borderBottom: '1px solid #f1f3f5' }}>
-                          <td style={{ padding: '1rem 0', fontFamily: 'monospace', color: '#111', fontSize: '0.9rem' }}>{s.id.substring(0, 15)}...</td>
-                          <td style={{ padding: '1rem 0', color: '#495057', fontSize: '0.95rem' }}>{formatDateTime(s.createdAt || s.created_at)}</td>
-                          <td style={{ padding: '1rem 0' }}>
-                            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                        <TableRow key={s.id} role="row">
+                          <AdminNumberCell index={index} slice={galleryList} mobileLabel role="cell" />
+                          <TableHead role="rowheader" scope="row" className="admin-session-code">{s.shortCode || s.id.substring(0, 15)}</TableHead>
+                          <TableCell role="cell" className="admin-session-time">{formatDateTime(s.createdAt || s.created_at)}</TableCell>
+                          <TableCell role="cell" className="admin-session-state">
+                            <StatusBadge status={Date.parse(s.expiresAt) <= Date.now() ? 'expired' : s.status} />
+                            {s.expiresAt && <p>{formatDateTime(s.expiresAt)}</p>}
+                          </TableCell>
+                          <TableCell role="cell" className="admin-session-photocell" data-empty={!previews.length}>
+                            <div className="admin-session-thumbs">
                               {previews.map((imgUrl, idx) => (
-                                <div key={idx} style={{ width: '40px', height: '40px', borderRadius: '6px', overflow: 'hidden', background: '#f8f9fa', border: '1px solid #e9ecef' }}>
-                                  <img src={imgUrl} alt="preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                </div>
+                                <img key={idx} src={imgUrl} alt={`Pratinjau ${idx + 1}`} loading="lazy" />
                               ))}
-                              {imageList.length > 3 && (
-                                <span style={{ fontSize: '0.8rem', color: '#6c757d', fontWeight: 'bold' }}>+{imageList.length - 3}</span>
-                              )}
+                              {imageList.length > 3 && <span>+{imageList.length - 3}</span>}
                             </div>
-                          </td>
-                          <td style={{ padding: '1rem 0', textAlign: 'right' }}>
-                            <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
-                              <a
-                                href={`/gallery/${s.id}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{ display: 'inline-flex', padding: '0.4rem 0.8rem', background: '#e9ecef', color: '#111', textDecoration: 'none', borderRadius: '8px', fontSize: '0.85rem', fontWeight: 'bold' }}
-                              >
-                                View
-                              </a>
-                              <button
-                                onClick={() => openSessionDetail(s.id)}
-                                style={{ display: 'inline-flex', padding: '0.4rem 0.8rem', background: '#fff7ed', color: '#2c8ed6', border: '1px solid #bae0f9', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', cursor: 'pointer' }}
-                              >
-                                Detail
-                              </button>
-                              <button
-                                onClick={() => deleteSession(s.id)}
-                                style={{ display: 'inline-flex', padding: '0.4rem 0.8rem', background: '#fee2e2', color: '#ef4444', border: 'none', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', cursor: 'pointer' }}
-                              >
-                                Delete
-                              </button>
+                          </TableCell>
+                          <TableCell role="cell" className="admin-session-detail">
+                            <div className="admin-ui-actions">
+                              <Button type="button" size="sm" variant="outline" onClick={event => openSessionDetail(s.id, event.currentTarget)}>Detail</Button>
+                              {sessionSupportHref(s.id) && <Button type="button" size="sm" variant="ghost"
+                                data-session-support={s.id} aria-label={'Pemulihan sesi ' + (s.shortCode || s.id)}
+                                onClick={() => openSessionSupport(s.id)}>Pemulihan sesi</Button>}
+                              {s.status === 'finalized' && !(Date.parse(s.expiresAt) <= Date.now()) && <a href={`/gallery/${s.id}`} target="_blank" rel="noreferrer"
+                                className={buttonVariants({variant:'ghost',size:'sm'})}>Lihat lokal</a>}
+                              {isOwner && <Button type="button" size="sm" variant="ghost" className="admin-ui-danger"
+                                onClick={event => proposeSessionDelete(s,event.currentTarget)}>Hapus</Button>}
                             </div>
-                          </td>
-                        </tr>
+                          </TableCell>
+                        </TableRow>
                       );
                     })}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
+                </div>
                 <AdminPagination
-                  page={galleryPage}
-                  totalPages={galleryTotalPages}
-                  pageSize={galleryPageSize}
-                  total={sessions.length}
+                  {...galleryList} rowCount={paginatedGallerySessions.length} label="Halaman sesi dan galeri"
                   onPageChange={setGalleryPage}
                   onPageSizeChange={(size) => {
                     setGalleryPageSize(size);
@@ -5626,77 +5242,54 @@ export default function AdminDashboard() {
       default:
         // Placeholder for unimplemented menus
         return (
-          <div style={{ background: 'white', padding: '4rem 2rem', borderRadius: '8px', border: '1px dashed #ced4da', textAlign: 'center' }}>
-            <div style={{ fontSize: '3rem', marginBottom: '1rem', color: '#adb5bd' }}>🚧</div>
-            <h2 style={{ color: '#495057', marginBottom: '0.5rem' }}>{MENU_ITEMS.find(m => m.id === activeTab)?.label} Settings</h2>
-            <p style={{ color: '#868e96' }}>Modul ini sedang dalam pengembangan dan akan segera hadir.</p>
+          <div style={{ background: 'var(--admin-surface-bg,white)', padding: '4rem 2rem', borderRadius: '8px', border: '1px dashed var(--admin-control-stroke,#ced4da)', textAlign: 'center' }}>
+            <h2 style={{ color: 'var(--admin-surface-fg,#495057)', marginBottom: '0.5rem' }}>{MENU_ITEMS.find(m => m.id === activeTab)?.label} Settings</h2>
+            <p style={{ color: 'var(--admin-control-muted,#868e96)' }}>Modul ini sedang dalam pengembangan dan akan segera hadir.</p>
           </div>
         );
     }
   };
 
+  const activeLabel = sidebarLabels[currentTab] || visibleMenuItems.find(item => item.id === currentTab)?.label || 'Operasional';
   return (
-    <div className="admin-layout flex min-h-screen bg-[#f1f1f1] font-sans text-[#25232a]">
-      {/* Sidebar Navigation */}
-      <aside className="admin-sidebar flex w-48 shrink-0 flex-col border-r border-[#e7e7e9] bg-[rgba(250,250,250,0.86)] shadow-[2px_0_8px_rgba(25,20,35,0.05)]">
-        <div className="px-4 pb-2 pt-5">
-          <img src={logoJiwalu} alt="Jiwalu Logo" className="w-36 h-auto max-w-full object-contain" />
-        </div>
-        <div className="flex items-center justify-between px-4 pb-3 pt-2 text-[10px] font-medium text-[#9b9ba5]">
-          <button type="button" className="inline-flex items-center gap-1 rounded px-0.5 py-1 transition hover:text-[#40a3eb]" aria-label="Pilih bahasa">ID <span className="text-xs">⌄</span></button>
-          <button type="button" className="grid size-6 place-items-center rounded text-base leading-none transition hover:bg-[#fff0e7] hover:text-[#40a3eb]" aria-label="Sembunyikan sidebar">⇥</button>
-        </div>
-
-        <nav className="flex-1 overflow-y-auto px-4 py-7">
-          {sidebarGroups.map((group) => (
-            <section className="mb-5" key={group.label}>
-              <h2 className="mb-3 text-[11px] font-medium uppercase tracking-normal text-[#686975]">{group.label}</h2>
-              <div className="space-y-1.5">
-                {group.items.map((item) => {
-                  const isActive = activeTab === item.id;
-                  return (
-                    <button key={item.id} onClick={() => navigateToTab(item.id)} className={`flex min-h-8 w-full items-center gap-3 rounded px-0 py-1 text-left text-[15px] transition-colors ${isActive ? 'font-medium text-[#40a3eb]' : 'font-normal text-[#3f4655] hover:text-[#40a3eb]'}`}>
-                      <span className="admin-sidebar-icon grid size-[16px] shrink-0 place-items-center">{item.icon}</span>
-                      <span className="leading-5">{sidebarLabels[item.id] || item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-        </nav>
-
-        <div className="border-t border-[#ededee] px-3 py-4">
-          {adminUser && (
-            <div className="mb-3 flex items-center gap-2.5 px-1">
-              <div className="grid size-8 shrink-0 place-items-center rounded-full bg-[#fff0e7] text-xs font-bold text-[#40a3eb]">{adminUser.email.slice(0, 1).toUpperCase()}</div>
-              <div className="min-w-0 leading-tight">
-                <div className="truncate text-xs font-medium text-[#363744]">{adminUser.email}</div>
-                <div className="mt-0.5 text-[10px] text-[#81818a]">{adminUser.role}</div>
-              </div>
-            </div>
-          )}
-          <button
-            onClick={handleLogout}
-            className="flex min-h-8 w-full items-center gap-2 rounded px-1 py-1 text-left text-sm text-[#3f4655] transition-colors hover:text-[#40a3eb]"
-          >
-            <span className="text-base">↪</span> Keluar
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <main className="min-w-0 flex-1 overflow-y-auto p-5 sm:p-7">
-        {renderContent()}
-      </main>
-      {sessionDetail && (
-        <AdminSessionDetailModal
+    <AdminShell groups={sidebarGroups} labels={sidebarLabels} active={currentTab === 'kiosk' ? (selectedProjectId ? 'projects' : 'kiosks') : currentTab}
+      section={activeLabel} user={adminUser} onNavigate={navigateToTab} onLogout={handleLogout}
+      overlay={currentTab === 'gallery' && !isLinkedSession && <>
+        {isOwner && sessionDelete && <AdminConfirm title={'Hapus sesi ' + sessionDelete.code + '?'}
+          description="Galeri dan filenya akan dihapus permanen."
+          opener={sessionDeleteOpener} pending={sessionDeleting} error={sessionDeleteError}
+          onClose={() => setSessionDelete(null)} onConfirm={deleteSession} />}
+        {sessionDetail && <AdminSessionDetailModal qrAdminToken={verified && ['owner','staff'].includes(adminUser.role)?adminToken:null}
           detail={sessionDetail}
           loading={sessionDetailLoading}
           error={sessionDetailError}
-          onClose={() => setSessionDetail(null)}
-        />
-      )}
-    </div>
+          opener={galleryDialogOpener}
+          onRetry={() => openSessionDetail(sessionDetail.session.id, galleryDialogOpener.current)}
+          onClose={() => {
+            detailRequest.current += 1;
+            const opener=galleryDialogOpener.current;
+            setSessionDetail(null);
+            // A conditional dialog unmount may not run Radix's close autofocus.
+            window.requestAnimationFrame(()=>window.requestAnimationFrame(()=>{
+              if(opener?.isConnected && !opener.disabled && !document.querySelector('[role="dialog"][data-state="open"]') &&
+                (!document.activeElement || document.activeElement===document.body)) opener.focus({preventScroll:true});
+            }));
+          }}
+        />}
+      </>}>
+      {['payments', 'reports', 'wallet', 'payment_key'].includes(currentTab) &&
+        <p className="admin-ui-mode">{ADMIN_PAYMENT_LABEL}</p>}
+      {(currentTab === 'payments' || hasPaymentReturn) &&
+        <div hidden={currentTab !== 'payments'} aria-hidden={currentTab !== 'payments' || undefined}>
+          <PaymentsWorkspace adminToken={adminToken} panel={paymentPanel} onPanelChange={selectPaymentPanel}
+            visible={currentTab === 'payments'} onOpenSession={openLinkedFromPayment} />
+        </div>}
+      {isLinkedSession
+        ? supportMode
+          ? <AdminSessionSupport allowQR={verified && ['owner','staff'].includes(adminUser.role)} key={'support:' + linkedId} sessionId={linkedId} adminToken={adminToken} onBack={returnFromSupport} onOpenDraft={openScopedDraft} />
+          : <AdminLinkedSession key={linkedId} sessionId={linkedId} paymentId={hasPaymentReturn ? linkedOrigin.paymentId : null}
+              adminToken={adminToken} onReturn={() => hasPaymentReturn ? window.history.back() : navigateToTab('gallery')} />
+        : currentTab !== 'payments' && renderContent()}
+    </AdminShell>
   );
 }

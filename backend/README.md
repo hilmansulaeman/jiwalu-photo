@@ -135,6 +135,12 @@ Proteksi dasar yang sudah aktif:
 - Retention session/gallery fixed 7 hari. Setelah expired, API gallery dan file `/files/sessions/...` tidak bisa diakses lagi.
 - Cleanup otomatis menghapus session/file expired sesuai `CLEANUP_INTERVAL_MINUTES` (`0` untuk disable).
 
+## Katalog Bingkai Foto
+
+Daftar Admin (`GET /api/admin/frames`) mencakup semua bingkai dengan urutan tersimpan. Owner dapat menyimpan nama/status dengan `PATCH /api/admin/frames/:id` (`name` dan/atau `active`) tanpa menulis ulang aset dan geometri. `PUT /api/admin/frames/order` menerima `frameIds` dan `expectedFrameIds` sebagai daftar lengkap termasuk yang nonaktif. Perubahan urutan dari tab lain, pembuatan, atau penghapusan menghasilkan 409; muat ulang sebelum mencoba lagi. Kedua operasi mengembalikan daftar/baris yang sudah diakui penyimpanan.
+
+Daftar pelanggan berisi bingkai aktif dalam urutan yang sama, dan dibekukan saat **Mulai Foto** sebelum pembayaran, termasuk pada booth yang belum mengaktifkan proyek. Pengaturan/proyek dan aset GIF tetap terpisah. Bingkai baru muncul di depan seperti sebelumnya; urutan relatif lama tetap tersimpan. Migrasi PostgreSQL 006 hanya menambah kolom nullable; kode lama masih dapat membaca datanya (dengan pengurutan lama), dan tidak perlu menghapus kolom untuk rollback. Penyimpanan JSON memakai urutan array yang kompatibel dengan kode lama.
+
 ## PostgreSQL
 
 Backend otomatis memakai PostgreSQL jika `DATABASE_URL` terisi. Semua query PostgreSQL memakai parameter `$1`, `$2`, dan seterusnya.
@@ -158,7 +164,7 @@ Lalu jalankan backend:
 go run ./cmd/api
 ```
 
-Startup PostgreSQL menjalankan SQL bawaan dari [folder migrations](migrations/) secara berurutan (001–005). Migrasi dan catatannya ditulis dalam satu transaksi; restart melewati migrasi yang sudah tercatat. Untuk database lama yang pernah dimigrasikan manual, SQL yang sudah ada akan diperiksa kembali saat pertama memakai versi ini. Sebelum memakai versi baru dengan database produksi, buat cadangan dan uji pada salinan terlebih dahulu.
+Startup PostgreSQL menjalankan SQL bawaan dari [folder migrations](migrations/) secara berurutan (001–006). Migrasi dan catatannya ditulis dalam satu transaksi; restart melewati migrasi yang sudah tercatat. Untuk database lama yang pernah dimigrasikan manual, SQL yang sudah ada akan diperiksa kembali saat pertama memakai versi ini. Sebelum memakai versi baru dengan database produksi, buat cadangan dan uji pada salinan terlebih dahulu.
 
 ## Canon EOS 1200D via USB di Mac
 

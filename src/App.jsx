@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import LandingPage from './components/LandingPage.jsx';
 import PackageTierView from './components/PackageTierView.jsx';
 import HeadcountView from './components/HeadcountView.jsx';
@@ -11,6 +11,8 @@ import { FILTERS } from './utils/photoConfig.js';
 import MobileGalleryView from './components/MobileGalleryView.jsx';
 import AdminDashboard from './components/AdminDashboard.jsx';
 import { syncKioskSettings, getKioskSettings } from './utils/kioskConfig.js';
+import { readNewBoothSession } from './utils/boothProject.js';
+import { recordBoothCapturedFrame } from './utils/boothCapturedFrame.js';
 import logoJiwalu from './assets/logo-jiwalu.svg';
 
 const STEPS = {
@@ -25,9 +27,9 @@ const STEPS = {
 
 const defaultLivePreferences = Object.freeze({ mirror: null, zoomed: false, confirmed: false });
 
-const getSessionDurationMs = () => {
-  const settings = getKioskSettings();
-  const minutes = parseFloat(settings.sessionTimer) || 5;
+const getSessionDurationMs = (settings = getKioskSettings()) => {
+  const configured = Number.parseFloat(settings.sessionTimer);
+  const minutes = Number.isFinite(configured) && configured > 0 && configured <= 1440 ? configured : 5;
   return Math.floor(minutes * 60 * 1000);
 };
 
@@ -60,6 +62,12 @@ export default function App() {
 
 function KioskApp() {
   const [currentStep, setCurrentStep] = useState(STEPS.IDLE);
+  const [boothSessionContext, setBoothSessionContext] = useState(null);
+  const [checkingBooth, setCheckingBooth] = useState(false);
+  const [boothStartError, setBoothStartError] = useState('');
+  const boothStart = useRef(null);
+  const lastFrameCheckpoint = useRef(null);
+  useEffect(() => () => boothStart.current?.abort(), []);
 
   const [orderDetails, setOrderDetails] = useState({
     tier: null,
@@ -70,6 +78,7 @@ function KioskApp() {
   });
 
   const [capturedPhotos, setCapturedPhotos] = useState([]);
+  const [cameraGifLayout, setCameraGifLayout] = useState(null);
   const [chosenFrame, setChosenFrame] = useState(null);
   const [livePreferences, setLivePreferences] = useState(defaultLivePreferences);
   const [frameCatalog, setFrameCatalog] = useState(null);
@@ -100,6 +109,11 @@ function KioskApp() {
   }, [sessionExpiresAt]);
 
   const resetApp = () => {
+    boothStart.current?.abort();
+    boothStart.current = null;
+    setBoothSessionContext(null);
+    setCheckingBooth(false);
+    setBoothStartError('');
     setLiveClip(null);
     setCurrentStep(STEPS.IDLE);
     setOrderDetails({
@@ -110,6 +124,7 @@ function KioskApp() {
       filter: FILTERS[0]
     });
     setCapturedPhotos([]);
+    setCameraGifLayout(null);
     setFrameCatalog(null);
     setChosenFrame(null);
     setLivePreferences(defaultLivePreferences);
@@ -121,31 +136,56 @@ function KioskApp() {
 
   const startTimedSession = ({ session, payment } = {}) => {
     setLiveClip(null);
-    setFrameCatalog(null);
+    setCameraGifLayout(null);
+    setFrameCatalog(boothSessionContext?.frames ?? null);
     setChosenFrame(null);
     setLivePreferences(defaultLivePreferences);
     setBackendSession(session || null);
     setPaidForGallery(Boolean(session?.id && session?.customerToken && ['paid','success'].includes(payment?.status) &&
       (!payment.sessionId || payment.sessionId === session.id)));
-    const duration = getSessionDurationMs();
+    const duration = getSessionDurationMs(boothSessionContext?.settings);
     setSessionExpiresAt(Date.now() + duration);
     setRemainingSessionMs(duration);
     setCurrentStep(STEPS.PRE_CAPTURE_FRAME);
   };
 
+  const startNewSession = async () => {
+    if (boothStart.current || currentStep !== STEPS.IDLE || document.hidden) return;
+    const controller = new AbortController();
+    boothStart.current = controller;
+    setCheckingBooth(true);
+    setBoothStartError('');
+    const deadline = window.setTimeout(() => controller.abort(), 7000);
+    try {
+      const context = await readNewBoothSession({ signal:controller.signal });
+      if (boothStart.current !== controller || controller.signal.aborted || document.hidden) return;
+      setBoothSessionContext(context);
+      setOrderDetails(prev => ({
+        ...prev,
+        tier: { id: 'basic', name: 'Basic Session', poseLimit: 1, printLimit: 1, price: 35000 },
+        headCount: null,
+        basePrice: 35000,
+        totalPrice: 35000
+      }));
+      setCurrentStep(STEPS.PAYMENT_1);
+    } catch (error) {
+      if (boothStart.current === controller) {
+        setBoothStartError(controller.signal.aborted ? 'Setelan booth tidak merespons. Coba lagi sebelum membayar.'
+          : error.message || 'Setelan booth belum dapat dikonfirmasi. Coba lagi sebelum membayar.');
+      }
+    } finally {
+      window.clearTimeout(deadline);
+      if (boothStart.current === controller) {
+        boothStart.current = null;
+        setCheckingBooth(false);
+      }
+    }
+  };
+
   const renderStep = () => {
     switch (currentStep) {
       case STEPS.IDLE:
-        return <LandingPage onStart={() => {
-          setOrderDetails(prev => ({
-            ...prev,
-            tier: { id: 'basic', name: 'Basic Session', poseLimit: 1, printLimit: 1, price: 35000 },
-            headCount: null,
-            basePrice: 35000,
-            totalPrice: 35000
-          }));
-          setCurrentStep(STEPS.PAYMENT_1);
-        }} />;
+        return <LandingPage onStart={startNewSession} starting={checkingBooth} startError={boothStartError} />;
 
       case STEPS.PACKAGE_TIER:
         return (
@@ -176,7 +216,8 @@ function KioskApp() {
             title="Mulai Sesi Photobooth"
             orderDetails={orderDetails}
             onPaymentSuccess={startTimedSession}
-            onBack={() => setCurrentStep(STEPS.IDLE)}
+            apiBase={boothSessionContext?.apiBase}
+            onBack={resetApp}
             showFeatures={true}
           />
         );
@@ -195,6 +236,7 @@ function KioskApp() {
         return (
           <CameraView
             backendSession={backendSession}
+            boothContext={boothSessionContext?.revision > 0 ? boothSessionContext : null}
             filter={orderDetails.filter}
             poseLimit={boothPoseLimit}
             frameName={chosenFrame.name}
@@ -203,9 +245,14 @@ function KioskApp() {
             onLivePreferencesChange={setLivePreferences}
             onBackToFrame={() => setCurrentStep(STEPS.PRE_CAPTURE_FRAME)}
             onSessionGifCapture={setLiveClip}
-            onFinishSession={(photos) => {
+            onFinishSession={(photos,layout) => {
               if (photos.length !== boothPoseLimit) return;
+              if (paidForGallery && boothSessionContext?.trackCapturedFrame && lastFrameCheckpoint.current !== backendSession?.id) {
+                lastFrameCheckpoint.current = backendSession.id;
+                void recordBoothCapturedFrame(backendSession,chosenFrame);
+              }
               setCapturedPhotos(photos);
+              setCameraGifLayout(layout || null);
               setSessionExpiresAt(null);
               setCurrentStep(STEPS.STUDIO_EDITOR);
             }}
@@ -217,6 +264,7 @@ function KioskApp() {
           <StudioEditorView
             key={backendSession?.id || 'booth-editor'}
             photos={capturedPhotos}
+            cameraGifLayout={cameraGifLayout}
             frame={chosenFrame}
             liveClip={liveClip}
             paidForGallery={paidForGallery}
@@ -226,16 +274,7 @@ function KioskApp() {
         );
 
       default:
-        return <LandingPage onStart={() => {
-          setOrderDetails(prev => ({
-            ...prev,
-            tier: { id: 'basic', name: 'Basic Session', poseLimit: 20, printLimit: 1, price: 35000 },
-            headCount: null,
-            basePrice: 35000,
-            totalPrice: 35000
-          }));
-          setCurrentStep(STEPS.PAYMENT_1);
-        }} />;
+        return <LandingPage onStart={startNewSession} starting={checkingBooth} startError={boothStartError} />;
     }
   };
 
@@ -266,6 +305,9 @@ function KioskApp() {
       </header>
 
 
+      {boothSessionContext?.project && <p className="booth-session-project" aria-label="Proyek sesi">
+        Proyek: <strong>{boothSessionContext.project.name}</strong>
+      </p>}
       {renderStep()}
     </main>
   );

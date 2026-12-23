@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./components/ui/AdminShadcn.css";
 
 :root {
   color: #17202a;
@@ -1761,35 +1762,34 @@ button {
 
 @keyframes progressFill { 0% { width: 0%; } 100% { width: 95%; } }
 
-/* The admin dashboard follows the Figma desktop canvas but remains usable on kiosk tablets. */
-@media (max-width: 760px) {
-  .admin-layout {
-    display: block;
-  }
-
-  .admin-sidebar {
-    width: 100%;
-    max-height: 154px;
-  }
-
-  .admin-sidebar nav {
-    display: flex;
-    gap: 0.35rem;
-    overflow-x: auto;
-    padding: 0.65rem 0.75rem;
-  }
-
-  .admin-sidebar nav button {
-    width: auto !important;
-    flex: 0 0 auto;
-    margin-bottom: 0 !important;
-  }
-
-  .admin-sidebar > div:last-child {
-    display: none;
-  }
+/* Admin content regions are retained across the dashboard shell. */
+.admin-table-scroll:focus-visible,
+.admin-main:focus-visible {
+  outline: 2px solid var(--admin-focus,#245997);
+  outline-offset: 2px;
 }
-
+.admin-table-scroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.admin-main { min-width: 0; }
+.admin-main > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.admin-main input, .admin-main select { min-width: 0; max-width: 100%; }
+@media (max-width: 1080px) {
+  .admin-audit-layout { grid-template-columns: minmax(0, 1fr) !important; }
+  .admin-audit-layout > aside { position: static !important; }
+}
+@media (max-width: 760px) {
+  .admin-main > div[style*="padding: 2rem"],
+  .admin-main > div[style*="padding: 2.5rem"],
+  .admin-main > div > div[style*="padding: 2rem"] { padding: 1rem !important; }
+  .admin-audit-row { grid-template-columns: minmax(0, 1fr) auto !important; gap: .5rem !important; }
+  .admin-audit-row > :first-child { grid-column: 1 / -1; }
+  .admin-pagination { grid-template-columns: minmax(0, 1fr) !important; gap: .35rem !important; }
+  .admin-pagination > div { max-width: 100%; min-width: 0; flex-wrap: wrap; }
+}
 
 /* Keep the primary Foto button centered in the camera pane, not between
    arbitrary-width side controls or over the thumbnail column. */
@@ -2569,3 +2569,5 @@ button {
 .booth-crop-pose-picker .booth-crop-pose-choice { padding: .2rem; }
 .booth-crop-pose-choice[aria-pressed="true"] { outline: 2px solid #0369a1; outline-offset: -2px; background: #eef7fb; }
 .booth-crop-pose-choice span { font-size: .75rem; }
+
+.booth-session-project { width: fit-content; max-width: 100%; margin: 0 .5rem .4rem; font-size: .85rem; overflow-wrap: anywhere; }

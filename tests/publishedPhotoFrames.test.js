@@ -75,4 +75,46 @@ describe('Authoritative dashboard Frame Photo catalog', () => {
     await expect(fetchPublishedPhotoFrames()).rejects.toThrow('503');
     await expect(fetchPublishedPhotoFrames()).rejects.toThrow('tidak valid');
   });
+
+  it('freezes the exact sorted active catalog before payment, including an unconfigured booth', async () => {
+    const origin='http://127.0.0.1:8789';
+    fakeSite({origin,sameOrigin:true,configured:'https://other.example.test'});
+    const packed=(id,count,extra={})=>apiFrame(id,{
+      layoutCount:count,
+      slotJson:JSON.stringify({width:1200,height:1800,slots:Array.from({length:count},(_,i)=>({
+        x:i%2===0?30:600, y:30+180*Math.floor(i/2), width:480,height:130,
+        source:'photo_'+(1+i%Math.ceil(count/2)),sourceRotate:i%2===0?0:90,
+      }))}),...extra,
+    });
+    const context={boothProjectVersion:1,project:null,revision:0,configured:false};
+    const rows=[packed('z',8),packed('hidden',6,{active:false}),packed('first',6),packed('t',10)];
+    const mock=vi.fn().mockResolvedValueOnce({ok:true,status:200,json:async()=>({data:{...context,frames:rows}})})
+      .mockResolvedValueOnce({ok:true,status:200,json:async()=>({data:{...context,frames:[packed('t',10),packed('z',8,{name:'Nama baru'})]}})});
+    vi.stubGlobal('fetch',mock);
+    const {readNewBoothSession}=await import('../src/utils/boothProject.js');
+    const {getFrameChoices,captureCountForFrame}=await import('../src/utils/boothPhotoPlan.js');
+    const first=await readNewBoothSession();
+    const next=await readNewBoothSession();
+    expect(mock.mock.calls.map(([url])=>url)).toEqual(Array(2).fill(origin+'/api/settings?boothContext=1'));
+    expect(first.frames.map(frame=>frame.id)).toEqual(['custom_z','custom_first','custom_t']);
+    expect(getFrameChoices(first.frames).map(captureCountForFrame)).toEqual([4,3,5]);
+    expect(first.frames.map(frame=>frame.name)).toEqual(['Artwork z','Artwork first','Artwork t']);
+    expect(next.frames.map(frame=>frame.name)).toEqual(['Artwork t','Nama baru']);
+    expect(first).toMatchObject({apiBase:undefined,settings:undefined});
+    expect(first.frames[0].slots[1].sourceRotate).toBe(90);
+  });
+
+  it('keeps legacy compatibility, but refuses to progress with a known empty/invalid prepay catalog', async () => {
+    fakeSite({origin:'http://127.0.0.1:8789',sameOrigin:true,configured:''});
+    const context={boothProjectVersion:1,project:null,revision:0,configured:false};
+    const mock=vi.fn()
+      .mockResolvedValueOnce({ok:true,status:200,json:async()=>({data:context})})
+      .mockResolvedValueOnce({ok:true,status:200,json:async()=>({data:{...context,frames:[]}})})
+      .mockResolvedValueOnce({ok:true,status:200,json:async()=>({data:{...context,frames:null}})});
+    vi.stubGlobal('fetch',mock);
+    const {readNewBoothSession}=await import('../src/utils/boothProject.js');
+    await expect(readNewBoothSession()).resolves.toBeNull();
+    await expect(readNewBoothSession()).rejects.toThrow(/Belum ada frame aktif/);
+    await expect(readNewBoothSession()).rejects.toThrow(/daftar frame booth belum tersedia/);
+  });
 });
